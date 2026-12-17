@@ -1096,7 +1096,8 @@ getBoundaryConditions( const Mesh< T, 3, Storage > &msh,
         };
 
         /* LOWER HALF: Signorini + Coulomb friction */
-        bnd.addContactBC( disk::SIGNORINI_FACE, 0, s, gap );
+        bnd.addContactBC(
+            rp.useSignoriniCell() ? disk::SIGNORINI_CELL : disk::SIGNORINI_FACE, 0, s, gap );
         /* UPPER HALF: homogeneous Neumann, g = 0 */
         bnd.addNeumannBC( disk::NEUMANN, 1, zero );
         break;

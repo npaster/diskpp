@@ -150,6 +150,42 @@ class NonLinearSolver {
         }
     }
 
+    // SIGNORINI_CELL: contact faces carry no unknown, the reconstruction uses u_F = Pi_F(u_T)
+    void strip_cell_contact_faces( const typename mesh_type::cell &cl, matrix_type &gr ) const {
+        if ( !m_bnd.cell_has_contact_faces( cl ) )
+            return;
+
+        const auto di = m_degree_infos.cellDegreeInfo( m_msh, cl );
+        const auto cb = make_vector_monomial_basis( m_msh, cl, di.cell_degree() );
+        const auto cbs = cb.size();
+        const auto fcs = faces( m_msh, cl );
+        const auto fcs_di = di.facesDegreeInfo();
+
+        size_t offset = cbs;
+        for ( size_t i = 0; i < fcs.size(); i++ ) {
+            const auto facdeg = fcs_di[i].degree();
+            const auto fb = make_vector_monomial_basis( m_msh, fcs[i], facdeg );
+            const auto fbs = fb.size();
+
+            if ( m_bnd.contact_boundary_type( fcs[i] ) == SIGNORINI_CELL ) {
+                matrix_type MFF = matrix_type::Zero( fbs, fbs );
+                matrix_type MFT = matrix_type::Zero( fbs, cbs );
+                const auto qps =
+                    integrate( m_msh, fcs[i], 2 * std::max( facdeg, di.cell_degree() ) );
+                for ( auto &qp : qps ) {
+                    const auto fphi = fb.eval_functions( qp.point() );
+                    const auto cphi = cb.eval_functions( qp.point() );
+                    MFF += qp.weight() * fphi * fphi.transpose();
+                    MFT += qp.weight() * fphi * cphi.transpose();
+                }
+                const matrix_type proj = MFF.ldlt().solve( MFT );
+                gr.leftCols( cbs ) += gr.middleCols( offset, fbs ) * proj;
+                gr.middleCols( offset, fbs ).setZero();
+            }
+            offset += fbs;
+        }
+    }
+
     /**
      * @brief Precompute the gradient reconstruction and stabilization operator for HHO methods
      *
@@ -171,6 +207,7 @@ class NonLinearSolver {
                 const auto gr = make_matrix_hho_gradrec( m_msh, cl, m_degree_infos );
                 m_data.m_gradient_precomputed.push_back( gr.first );
             }
+            strip_cell_contact_faces( cl, m_data.m_gradient_precomputed.back() );
 
             if ( m_rp.m_stab ) {
                 switch ( m_rp.m_stab_type ) {
@@ -640,6 +677,9 @@ class NonLinearSolver {
         // save parameters
         m_rp.writeParameters( m_output.output_directory() / "parameters.dat" );
 
+        if ( m_rp.useSignoriniCell() && m_bnd.nb_faces_contact() > 0 && !m_rp.m_precomputation )
+            throw std::invalid_argument( "ContactType CELL needs Precomputation true" );
+
         // Precomputation
         if ( m_rp.m_precomputation ) {
             timecounter t1;
@@ -892,7 +932,8 @@ class NonLinearSolver {
 
                 // Discrete HHO energy
                 if ( m_rp.isUnsteady() ) {
-                    const auto E = compute_discrete_energy();
+                    const auto E =
+                        compute_discrete_energy( current_time, current_step.increment_time() );
                     std::map< std::string, double > emap;
                     emap["kinetic"] = E.kinetic;
                     emap["elastic"] = E.elastic;
@@ -1080,15 +1121,17 @@ class NonLinearSolver {
     };
 
     DiscreteEnergy
-    compute_discrete_energy() const {
+    compute_discrete_energy( const scalar_type time, const scalar_type dt ) const {
         DiscreteEnergy E;
 
         const auto depl = m_fields.getCurrentField( FieldName::DEPL );
 
         const bool have_vite = m_rp.isUnsteady();
-        std::vector< vector_type > vite;
-        if ( have_vite )
+        std::vector< vector_type > vite, vite_TF;
+        if ( have_vite ) {
             vite = m_fields.getCurrentField( FieldName::VITE_CELLS );
+            vite_TF = m_fields.getCurrentField( FieldName::VITE );
+        }
 
         const auto &mat = m_behavior.getMaterialData();
         const scalar_type mu = mat.getMu();
@@ -1147,8 +1190,17 @@ class NonLinearSolver {
                     gr_c = make_matrix_hho_symmetric_gradrec( m_msh, cl, m_degree_infos ).first;
 
                 auto cc = contact_contribution< mesh_type >( m_msh, mat, m_rp, m_bnd );
+                cc.setTime( time );
                 E.contact += cc.nitsche_contact_energy( cl, di, gr_c, uTF );
-                E.friction += cc.nitsche_friction_energy( cl, di, gr_c, uTF );
+                if ( have_vite )
+                    E.friction += cc.nitsche_friction_energy( cl,
+                                                              di,
+                                                              gr_c,
+                                                              uTF,
+                                                              vite_TF.at( cell_i ),
+                                                              velocity_slope( m_rp, dt ) );
+                else
+                    E.friction += cc.nitsche_friction_energy( cl, di, gr_c, uTF, uTF );
             }
         }
         return E;
