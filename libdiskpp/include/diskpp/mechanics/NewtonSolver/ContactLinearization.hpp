@@ -81,6 +81,8 @@ struct NormalKinematics {
     static_vector< T, DIM > reference_normal;
     static_vector< T, DIM > current_normal;
     static_vector< T, DIM > kinematic_normal;
+    // CURRENT only: d current_normal / d (face coefficients)
+    Eigen::Matrix< T, DIM, Eigen::Dynamic > dn_du;
 
     template < typename Mesh, typename Elem, typename Basis >
     NormalKinematics( const ContactKinematics kine,
@@ -102,6 +104,18 @@ struct NormalKinematics {
             const auto initial = priv::compute_normal( element_points[0], element_points[1] );
             const T orientation = std::copysign( T( 1 ), reference.dot( initial ) );
             current_normal = orientation * priv::compute_normal( x0, x1 );
+            if ( kine == ContactKinematics::CURRENT_NORMAL ) {
+                // n = R t / |t|, t = x1 - x0
+                const auto t = ( x1 - x0 ).to_vector();
+                static_matrix< T, 2, 2 > R;
+                R << T( 0 ), T( -1 ), T( 1 ), T( 0 );
+                const static_matrix< T, 2, 2 > P = static_matrix< T, 2, 2 >::Identity() -
+                                                   current_normal * current_normal.transpose();
+                dn_du = ( orientation / t.norm() ) * P * R *
+                        ( basis.eval_functions( element_points[1] ) -
+                          basis.eval_functions( element_points[0] ) )
+                            .transpose();
+            }
         } else if constexpr ( DIM == 3 ) {
             if ( element_points.size() < 3 )
                 throw std::runtime_error( "A 3D contact face must contain at least three points" );
@@ -112,6 +126,25 @@ struct NormalKinematics {
                 priv::compute_normal( element_points[0], element_points[1], element_points[2] );
             const T orientation = std::copysign( T( 1 ), reference.dot( initial ) );
             current_normal = orientation * priv::compute_normal( x0, x1, x2 );
+            if ( kine == ContactKinematics::CURRENT_NORMAL ) {
+                // n = a / |a|, a = e1 x e2, da = de1 x e2 + e1 x de2
+                const auto e1 = ( x1 - x0 ).to_vector();
+                const auto e2 = ( x2 - x0 ).to_vector();
+                const auto phi0 = basis.eval_functions( element_points[0] );
+                const Eigen::Matrix< T, 3, Eigen::Dynamic > de1 =
+                    ( basis.eval_functions( element_points[1] ) - phi0 ).transpose();
+                const Eigen::Matrix< T, 3, Eigen::Dynamic > de2 =
+                    ( basis.eval_functions( element_points[2] ) - phi0 ).transpose();
+                Eigen::Matrix< T, 3, Eigen::Dynamic > da( 3, de1.cols() );
+                for ( Eigen::Index j = 0; j < de1.cols(); j++ ) {
+                    const static_vector< T, 3 > d1 = de1.col( j );
+                    const static_vector< T, 3 > d2 = de2.col( j );
+                    da.col( j ) = d1.cross( e2 ) + e1.cross( d2 );
+                }
+                const static_matrix< T, 3, 3 > P = static_matrix< T, 3, 3 >::Identity() -
+                                                   current_normal * current_normal.transpose();
+                dn_du = ( orientation / e1.cross( e2 ).norm() ) * P * da;
+            }
         } else {
             static_assert( DIM == 2 || DIM == 3,
                            "NormalKinematics supports only dimensions 2 and 3" );
@@ -192,9 +225,31 @@ linearize_gap_fb( const Basis &basis,
         return result;
 
     if ( cont_kine == ContactKinematics::REFERENCE ) {
-        // -u.n
+        // dg(X+u, n) = grad_x g(X+u, n) . du, n fixed
+        const auto x = new_pt( basis, coefficients, point );
+        const T relative_step = std::cbrt( std::numeric_limits< T >::epsilon() );
+        static_vector< T, static_cast< int >( DIM ) > grad;
+        for ( std::size_t d = 0; d < DIM; d++ ) {
+            const T h = relative_step * std::max( T( 1 ), std::abs( x[d] ) );
+            auto xp = x;
+            auto xm = x;
+            xp[d] += h;
+            xm[d] -= h;
+            const T gp = gap_function( xp, kinematic_normal, time );
+            const T gm = gap_function( xm, kinematic_normal, time );
+            const bool vp = is_valid_gap( gp );
+            const bool vm = is_valid_gap( gm );
+            if ( vp && vm )
+                grad( d ) = ( gp - gm ) / ( T( 2 ) * h );
+            else if ( vp )
+                grad( d ) = ( gp - result.gap ) / h;
+            else if ( vm )
+                grad( d ) = ( result.gap - gm ) / h;
+            else
+                grad( d ) = T( 0 );
+        }
         const auto t_phi = basis.eval_functions( point );
-        result.derivative = -disk::priv::inner_product( t_phi, kinematic_normal );
+        result.derivative = disk::priv::inner_product( t_phi, grad );
     } else {
         const T relative_step = std::cbrt( std::numeric_limits< T >::epsilon() );
         for ( Eigen::Index i = 0; i < size; ++i ) {
@@ -217,6 +272,41 @@ linearize_gap_fb( const Basis &basis,
         }
     }
     return result;
+}
+
+// CURRENT: d g(x, n(uF)) / d uF at fixed x; empty for REFERENCE
+template < typename Basis, typename T, int DIM, typename Point, typename FunctionGap >
+dynamic_vector< T >
+linearize_gap_normal_fb( const NormalKinematics< T, DIM > &nc,
+                         const Basis &basis,
+                         const disk::dynamic_vector< T > &coefficients,
+                         const FunctionGap &gap_function,
+                         const Point &point,
+                         const T time ) {
+    if ( nc.cont_kine != ContactKinematics::CURRENT_NORMAL )
+        return dynamic_vector< T >();
+
+    const auto x = new_pt( basis, coefficients, point );
+    const T g0 = gap_function( x, nc.kinematic_normal, time );
+    const T h = std::cbrt( std::numeric_limits< T >::epsilon() );
+    static_vector< T, DIM > dg_dn = static_vector< T, DIM >::Zero();
+    for ( int d = 0; d < DIM; d++ ) {
+        auto np = nc.kinematic_normal;
+        auto nm = nc.kinematic_normal;
+        np( d ) += h;
+        nm( d ) -= h;
+        const T gp = gap_function( x, np, time );
+        const T gm = gap_function( x, nm, time );
+        const bool vp = is_valid_gap( gp );
+        const bool vm = is_valid_gap( gm );
+        if ( vp && vm )
+            dg_dn( d ) = ( gp - gm ) / ( T( 2 ) * h );
+        else if ( vp )
+            dg_dn( d ) = ( gp - g0 ) / h;
+        else if ( vm )
+            dg_dn( d ) = ( g0 - gm ) / h;
+    }
+    return nc.dn_du.transpose() * dg_dn;
 }
 
 } // namespace priv
