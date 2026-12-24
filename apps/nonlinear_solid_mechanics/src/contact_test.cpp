@@ -874,6 +874,8 @@ int main( int argc, char **argv ) {
     rp.m_theta = 0;
     rp.m_iter_max = 20;
     rp.m_sublevel = 0;
+    rp.m_signorini_cell = false;
+    rp.m_n_time_save = 0;
 #ifdef NSM_USE_MUMPS
     rp.setLinearSolver( disk::solvers::direct_solver::mumps );
 #endif
@@ -881,7 +883,7 @@ int main( int argc, char **argv ) {
     int ch;
     bool robust = false;
 
-    while ( ( ch = getopt( argc, argv, "23g:k:t:vr" ) ) != -1 ) {
+    while ( ( ch = getopt( argc, argv, "23ck:t:vr" ) ) != -1 ) {
         switch ( ch ) {
         case '2':
             dim = 2;
@@ -890,7 +892,9 @@ int main( int argc, char **argv ) {
             dim = 3;
             break;
 
-            // case 'g': rp.m_gamma_n_0 = atof(optarg); break;
+        case 'c':
+            rp.m_signorini_cell = true;
+            break;
 
         case 'k':
             degree = atoi( optarg );

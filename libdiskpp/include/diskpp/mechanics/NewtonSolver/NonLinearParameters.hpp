@@ -952,6 +952,11 @@ class NonLinearParameters {
     bool
     useSignoriniCell() const { return m_signorini_cell; }
 
+    void
+    enableSignoriniCell() {
+        m_signorini_cell = true;
+    };
+
     bool consistentFrictionTangent() const { return m_consistent_friction_tangent; }
 
     auto getCFLFactor() const { return m_cfl_factor; }

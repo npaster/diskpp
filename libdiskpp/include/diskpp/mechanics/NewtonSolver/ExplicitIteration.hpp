@@ -309,8 +309,12 @@ class ExplicitIteration : public GenericIteration< MeshType > {
             ai.m_time_stab += tc.elapsed();
 
             tc.tic();
+
+            // matrix is always symetric since only the mass matrix
+            const bool matrix_is_syme = true;
+
             const auto scnp = make_vector_static_condensation_withMatrix(
-                msh, cl, degree_infos, ( *lhs_loc )[cell_i], rhs, true );
+                msh, cl, degree_infos, ( *lhs_loc )[cell_i], rhs, true, matrix_is_syme );
 
             const auto &lc = std::get< 0 >( scnp );
             this->m_AL[cell_i] = std::get< 1 >( scnp );

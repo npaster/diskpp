@@ -293,7 +293,7 @@ class GenericIteration {
             return true;
         }
 
-        return residual <= eps * this->m_resi_init || residual <= abs_tol;
+        return residual <= eps * this->m_resi_init || residual <= abs_tol || error < eps;
     }
 
     virtual scalar_type post_convergence( const mesh_type &msh, const bnd_type &bnd,

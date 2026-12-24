@@ -55,25 +55,29 @@ make_vector_static_condensation_withMatrix(const Mesh&                          
     return priv::static_condensation_impl(lhs, rhs, num_cell_dofs, num_faces * num_face_dofs);
 }
 
-template<typename Mesh, typename T>
+template < typename Mesh, typename T >
 auto
-make_vector_static_condensation_withMatrix(const Mesh&                                                      msh,
-                                           const typename Mesh::cell_type&                                  cl,
-                                           const MeshDegreeInfo<Mesh>&                                      msh_infos,
-                                           const typename Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>& lhs,
-                                           const typename Eigen::Matrix<T, Eigen::Dynamic, 1>&              rhs,
-                                           bool check_size = true)
-{
+make_vector_static_condensation_withMatrix(
+    const Mesh &msh,
+    const typename Mesh::cell_type &cl,
+    const MeshDegreeInfo< Mesh > &msh_infos,
+    const typename Eigen::Matrix< T, Eigen::Dynamic, Eigen::Dynamic > &lhs,
+    const typename Eigen::Matrix< T, Eigen::Dynamic, 1 > &rhs,
+    bool check_size = true,
+    bool matrix_is_syme = true ) {
+
     const auto cell_infos     = msh_infos.cellDegreeInfo(msh, cl);
     const auto num_cell_dofs  = vector_basis_size(cell_infos.cell_degree(), Mesh::dimension, Mesh::dimension);
 
     if(check_size)
     {
         const auto num_faces_dofs = vector_faces_dofs(msh, cell_infos.facesDegreeInfo());
-        return priv::static_condensation_impl(lhs, rhs, num_cell_dofs, num_faces_dofs);
+        return priv::static_condensation_impl(
+            lhs, rhs, num_cell_dofs, num_faces_dofs, matrix_is_syme );
     }
 
-    return priv::static_condensation_impl(lhs, rhs, num_cell_dofs, rhs.size()-num_cell_dofs);
+    return priv::static_condensation_impl(
+        lhs, rhs, num_cell_dofs, rhs.size() - num_cell_dofs, matrix_is_syme );
 }
 
 template<typename Mesh, typename T>

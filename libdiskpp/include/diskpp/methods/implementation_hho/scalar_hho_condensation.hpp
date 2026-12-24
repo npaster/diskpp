@@ -41,13 +41,13 @@ namespace disk
 namespace priv
 {
 // static condensation
-template<typename T>
+template < typename T >
 auto
-static_condensation_impl(const typename Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>& lhs,
-                         const typename Eigen::Matrix<T, Eigen::Dynamic, 1>&              rhs,
-                         const size_t                                                     num_cell_dofs,
-                         const size_t                                                     num_faces_dofs)
-{
+static_condensation_impl( const typename Eigen::Matrix< T, Eigen::Dynamic, Eigen::Dynamic > &lhs,
+                          const typename Eigen::Matrix< T, Eigen::Dynamic, 1 > &rhs,
+                          const size_t num_cell_dofs,
+                          const size_t num_faces_dofs,
+                          bool matrix_is_syme = true ) {
     using matrix_type = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>;
     using vector_type = Eigen::Matrix<T, Eigen::Dynamic, 1>;
 
@@ -80,14 +80,23 @@ static_condensation_impl(const typename Eigen::Matrix<T, Eigen::Dynamic, Eigen::
         faces_rhs = rhs.tail(num_faces_dofs);
     }
 
-    const auto K_TT_ldlt = K_TT.ldlt();
-    if (K_TT_ldlt.info() != Eigen::Success)
-    {
-        throw std::invalid_argument("static condensation: K_TT is not positive definite");
-    }
+    matrix_type AL;
+    vector_type bL;
+    if ( matrix_is_syme ) {
+        const auto K_TT_ldlt = K_TT.ldlt();
+        if ( K_TT_ldlt.info() != Eigen::Success ) {
+            throw std::invalid_argument( "static condensation: K_TT is not positive definite" );
+        }
 
-    const matrix_type AL = K_TT_ldlt.solve(K_TF);
-    const vector_type bL = K_TT_ldlt.solve(cell_rhs);
+        AL = K_TT_ldlt.solve( K_TF );
+        bL = K_TT_ldlt.solve( cell_rhs );
+    } else {
+
+        const auto K_TT_lu = K_TT.partialPivLu();
+
+        AL = K_TT_lu.solve( K_TF );
+        bL = K_TT_lu.solve( cell_rhs );
+    }
 
     const matrix_type AC = K_FF - K_FT * AL;
     const vector_type bC = faces_rhs - K_FT * bL;

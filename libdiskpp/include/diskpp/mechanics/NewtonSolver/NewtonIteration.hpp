@@ -202,25 +202,21 @@ class NewtonIteration : public GenericIteration< MeshType > {
             } else {
                 tc.tic();
 
-                // LU, not the LDLT of make_vector_static_condensation_withMatrix: the cell
-                // block is not symmetric with SIGNORINI_CELL or the consistent friction tangent
-                const auto K_TT_lu =
-                    lhs.topLeftCorner( num_cell_dofs, num_cell_dofs ).partialPivLu();
-                const auto K_FT = lhs.bottomLeftCorner( num_faces_dofs, num_cell_dofs );
+                const bool matrix_is_syme = bnd.nb_faces_contact() == 0;
 
-                this->m_AL[cell_i] =
-                    K_TT_lu.solve( lhs.topRightCorner( num_cell_dofs, num_faces_dofs ) );
-                this->m_bL[cell_i] = K_TT_lu.solve( rhs.head( num_cell_dofs ) );
+                const auto scnp = make_vector_static_condensation_withMatrix(
+                    msh, cl, degree_infos, lhs, rhs, true, matrix_is_syme );
 
-                const matrix_type AC = lhs.bottomRightCorner( num_faces_dofs, num_faces_dofs ) -
-                                       K_FT * this->m_AL[cell_i];
-                const vector_type bC = rhs.tail( num_faces_dofs ) - K_FT * this->m_bL[cell_i];
+                this->m_AL[cell_i] = std::get< 1 >( scnp );
+                this->m_bL[cell_i] = std::get< 2 >( scnp );
 
                 tc.toc();
                 ai.m_time_statcond += tc.elapsed();
 
                 tc.tic();
-                this->m_assembler.assemble_nonlinear( msh, cl, bnd, AC, bC, depl_faces );
+                const auto &lc = std::get< 0 >( scnp );
+                this->m_assembler.assemble_nonlinear(
+                    msh, cl, bnd, lc.first, lc.second, depl_faces );
                 tc.toc();
                 ai.m_time_assembler += tc.elapsed();
             }
