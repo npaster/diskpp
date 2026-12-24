@@ -105,6 +105,11 @@ class StabCoeffManager {
     }
 
     void update() { m_stab_coeff = m_stab_coeff_new; }
+
+    void
+    restore() {
+        m_stab_coeff_new = m_stab_coeff;
+    }
 };
 } // namespace mechanics
 } // namespace disk

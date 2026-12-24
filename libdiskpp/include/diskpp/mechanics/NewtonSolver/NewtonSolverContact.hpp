@@ -75,13 +75,22 @@ class contact_contribution {
     ContactKinematics m_cont_kine;
 
     // normal penalty on kinematics
-    scalar_type gamma_n( const scalar_type h ) const { return m_rp.gamma_0_n() / h; }
+    scalar_type
+    gamma_n( const scalar_type h ) const {
+        return m_rp.gamma_0_n() / h;
+    }
 
     // tangential penalty on kinematics
-    scalar_type gamma_t( const scalar_type h ) const { return m_rp.gamma_0_t() / ( h * m_cN ); }
+    scalar_type
+    gamma_t( const scalar_type h ) const {
+        return m_rp.gamma_0_t() / ( h * m_cN );
+    }
 
     // tangential theta: theta / gamma_t = theta hF / gamma_0_t, as in the normal terms
-    scalar_type theta_t() const { return m_rp.m_theta / m_cN; }
+    scalar_type
+    theta_t() const {
+        return m_rp.m_theta / m_cN;
+    }
 
     // CURRENT: gamma_n dg/dn dn/duF, added to the uF entries of D Phi_n
     template < typename TraceBasis, typename FunctionGap >
@@ -122,8 +131,8 @@ class contact_contribution {
     // contact contrib;
     // normal part of u : u_n = u.n
     template < typename TraceBasis >
-    vector_type make_hho_u_n( const vector_static &n, const TraceBasis &tb,
-                              const point_type &pt ) const {
+    vector_type
+    make_hho_u_n( const vector_static &n, const TraceBasis &tb, const point_type &pt ) const {
         const auto t_phi = tb.eval_functions( pt );
 
         // std::cout << "t_phi: " << t_phi.transpose() << std::endl;
@@ -134,8 +143,8 @@ class contact_contribution {
 
     // tangential part of u : u_t = u - u_n*n
     template < typename TraceBasis >
-    matrix_d_type make_hho_u_t( const vector_static &n, const TraceBasis &tb,
-                                const point_type &pt ) const {
+    matrix_d_type
+    make_hho_u_t( const vector_static &n, const TraceBasis &tb, const point_type &pt ) const {
         const auto t_phi = tb.eval_functions( pt );
         const auto u_n = make_hho_u_n( n, tb, pt );
 
@@ -145,8 +154,11 @@ class contact_contribution {
 
     // cauchy traction : sigma_n = sigma * n
     template < typename GradBasis >
-    matrix_d_type make_hho_sigma_n( const matrix_type &ET, const vector_static &n,
-                                    const GradBasis &gb, const point_type &pt ) const {
+    matrix_d_type
+    make_hho_sigma_n( const matrix_type &ET,
+                      const vector_static &n,
+                      const GradBasis &gb,
+                      const point_type &pt ) const {
         matrix_d_type sigma_n = matrix_d_type::Zero( ET.cols(), dimension );
 
         const auto gphi = gb.eval_functions( pt );
@@ -163,22 +175,29 @@ class contact_contribution {
     }
 
     template < typename GradBasis >
-    vector_type make_hho_sigma_nn( const matrix_type &ET, const vector_static &n,
-                                   const GradBasis &gb, const point_type &pt ) const {
+    vector_type
+    make_hho_sigma_nn( const matrix_type &ET,
+                       const vector_static &n,
+                       const GradBasis &gb,
+                       const point_type &pt ) const {
         const auto sigma_n = make_hho_sigma_n( ET, n, gb, pt );
 
         // sigma_n . n
         return disk::priv::inner_product( sigma_n, n );
     }
 
-    vector_type make_hho_sigma_nn( const matrix_d_type &sigma_n, const vector_static &n ) const {
+    vector_type
+    make_hho_sigma_nn( const matrix_d_type &sigma_n, const vector_static &n ) const {
         // sigma_n . n
         return disk::priv::inner_product( sigma_n, n );
     }
 
     template < typename GradBasis >
-    matrix_d_type make_hho_sigma_nt( const matrix_type &ET, const vector_static &n,
-                                     const GradBasis &gb, const point_type &pt ) const {
+    matrix_d_type
+    make_hho_sigma_nt( const matrix_type &ET,
+                       const vector_static &n,
+                       const GradBasis &gb,
+                       const point_type &pt ) const {
         const auto sigma_n = make_hho_sigma_n( ET, n, gb, pt );
         const auto sigma_nn = make_hho_sigma_nn( sigma_n, n );
 
@@ -287,7 +306,8 @@ class contact_contribution {
     }
 
     // projection on the ball of radius alpha centered on 0
-    vector_static make_proj_alpha( const vector_static &x, scalar_type alpha ) const {
+    vector_static
+    make_proj_alpha( const vector_static &x, scalar_type alpha ) const {
         const scalar_type x_norm = x.norm();
 
         if ( x_norm <= alpha ) {
@@ -376,7 +396,7 @@ class contact_contribution {
                  * In the frictionless formulation, there is no
                  * tangential contact constraint to enforce.
                  */
-                if ( m_rp.m_frot_type == NO_FRICTION )
+                if ( m_rp.m_frot_type == FrictionType::NO_FRICTION )
                     continue;
 
                 /*
@@ -495,14 +515,8 @@ class contact_contribution {
                          */
                         dphi_n = make_hho_dphi_n_uT(
                             sigma_nn_derivative, gap_data.derivative, gamma_n_F );
-                        add_dgap_normal( dphi_n,
-                                         nc,
-                                         cb,
-                                         uT,
-                                         gap_function,
-                                         gamma_n_F,
-                                         offset,
-                                         qp.point() );
+                        add_dgap_normal(
+                            dphi_n, nc, cb, uT, gap_function, gamma_n_F, offset, qp.point() );
                     } else {
 
                         const auto gap_data = priv::linearize_gap_fb( fb,
@@ -536,14 +550,8 @@ class contact_contribution {
 
                         dphi_n = make_hho_dphi_n_uF(
                             sigma_nn_derivative, gap_data.derivative, gamma_n_F, offset );
-                        add_dgap_normal( dphi_n,
-                                         nc,
-                                         fb,
-                                         uF,
-                                         gap_function,
-                                         gamma_n_F,
-                                         offset,
-                                         qp.point() );
+                        add_dgap_normal(
+                            dphi_n, nc, fb, uF, gap_function, gamma_n_F, offset, qp.point() );
                     }
 
                     /*
@@ -565,9 +573,11 @@ class contact_contribution {
     }
 
     // compute (phi_n_theta, [phi_n_1(u)]R-)_FC / gamma
-    vector_type make_hho_negative_contact( const cell_type &cl, const matrix_type &ET,
-                                           const vector_type &uTF,
-                                           const CellDegreeInfo< MeshType > &cell_infos ) const {
+    vector_type
+    make_hho_negative_contact( const cell_type &cl,
+                               const matrix_type &ET,
+                               const vector_type &uTF,
+                               const CellDegreeInfo< MeshType > &cell_infos ) const {
         const auto cb = make_vector_monomial_basis( m_msh, cl, cell_infos.cell_degree() );
         const auto gb = make_sym_matrix_monomial_basis( m_msh, cl, cell_infos.grad_degree() );
 
@@ -729,8 +739,8 @@ class contact_contribution {
                     } else {
                         const auto uF_t_test = make_hho_u_t( nc.reference_normal, fb, qp.point() );
 
-                        const auto phi_t_theta = make_hho_phi_t_uF(
-                            sigma_nt, uF_t_test, theta_t(), gamma_t_F, offset );
+                        const auto phi_t_theta =
+                            make_hho_phi_t_uF( sigma_nt, uF_t_test, theta_t(), gamma_t_F, offset );
 
                         // std::cout << "sigma_nt: " << sigma_nt.transpose() << std::endl;
                         //                         std::cout << "uF_t: " << uF_t.transpose() <<
@@ -855,8 +865,8 @@ class contact_contribution {
                                            gamma_t_F,
                                            offset,
                                            qp.point() );
-                        const auto phi_t_theta = make_hho_phi_t_uF(
-                            sigma_nt, uF_t_test, theta_t(), gamma_t_F, offset );
+                        const auto phi_t_theta =
+                            make_hho_phi_t_uF( sigma_nt, uF_t_test, theta_t(), gamma_t_F, offset );
 
                         const auto phi_t_1_u = eval_phi_t_uF( ET_uTF,
                                                               gb,
@@ -958,8 +968,8 @@ class contact_contribution {
                         // always reference normal for test function
                         const auto uF_t_test = make_hho_u_t( nc.reference_normal, fb, qp.point() );
 
-                        const auto phi_t_theta = make_hho_phi_t_uF(
-                            sigma_nt, uF_t_test, theta_t(), gamma_t_F, offset );
+                        const auto phi_t_theta =
+                            make_hho_phi_t_uF( sigma_nt, uF_t_test, theta_t(), gamma_t_F, offset );
 
                         const vector_static phi_t_1_u_proj =
                             eval_proj_coulomb_phi_t_uF( fc,
@@ -1156,8 +1166,8 @@ class contact_contribution {
                                            offset,
                                            qp.point() );
 
-                        const auto phi_t_theta = make_hho_phi_t_uF(
-                            sigma_nt, uF_t_test, theta_t(), gamma_t_F, offset );
+                        const auto phi_t_theta =
+                            make_hho_phi_t_uF( sigma_nt, uF_t_test, theta_t(), gamma_t_F, offset );
 
                         /*
                          * Phi_t(u,w) = sigma_nt(u) - gamma_t P_t(N) w.
@@ -1311,23 +1321,24 @@ class contact_contribution {
     // One quadrature point of a contact face, with every quantity projected on that
     // face's own discrete normal n = normal( m_msh, cl, fc ).
     struct trace_point {
-        point_type pt;           // reference position
-        vector_static n;         // discrete facet normal (outward)
-        vector_static u;         // displacement trace
-        scalar_type gap0;        // initial gap g0( pt, n )
-        scalar_type u_n;         // u . n
-        scalar_type u_t;         // u . t, t = tangent (2D only)
-        scalar_type sigma_nn;    // (sigma n) . n
-        scalar_type sigma_nt;    // (sigma n) . t (2D only)
-        scalar_type phi_n;       // Nitsche normal indicator, < 0 <=> active contact
-        scalar_type phi_t;       // Nitsche tangential trial stress projected on t
-        scalar_type fric_bound;  // Fc * [-phi_n]_+
-        scalar_type Fc;          // Coulomb coefficient at pt
-        scalar_type weight;      // quadrature weight
+        point_type pt;          // reference position
+        vector_static n;        // discrete facet normal (outward)
+        vector_static u;        // displacement trace
+        scalar_type gap0;       // initial gap g0( pt, n )
+        scalar_type u_n;        // u . n
+        scalar_type u_t;        // u . t, t = tangent (2D only)
+        scalar_type sigma_nn;   // (sigma n) . n
+        scalar_type sigma_nt;   // (sigma n) . t (2D only)
+        scalar_type phi_n;      // Nitsche normal indicator, < 0 <=> active contact
+        scalar_type phi_t;      // Nitsche tangential trial stress projected on t
+        scalar_type fric_bound; // Fc * [-phi_n]_+
+        scalar_type Fc;         // Coulomb coefficient at pt
+        scalar_type weight;     // quadrature weight
     };
 
     // 2D tangent associated with the outward normal n.
-    static vector_static tangent_of( const vector_static &n ) {
+    static vector_static
+    tangent_of( const vector_static &n ) {
         vector_static t = vector_static::Zero();
         static_assert( dimension == 2, "contact trace output is 2D only" );
         t( 0 ) = -n( 1 );
@@ -1339,8 +1350,10 @@ class contact_contribution {
     // quadrature, gamma_F and friction bound used by nitsche_friction_energy so the
     // reported state matches the state the solver actually enforced.
     std::vector< trace_point >
-    contact_boundary_trace( const cell_type &cl, const CellDegreeInfo< MeshType > &cell_infos,
-                            const matrix_type &ET, const vector_type &uTF ) const {
+    contact_boundary_trace( const cell_type &cl,
+                            const CellDegreeInfo< MeshType > &cell_infos,
+                            const matrix_type &ET,
+                            const vector_type &uTF ) const {
         std::vector< trace_point > out;
 
         const auto cb = make_vector_monomial_basis( m_msh, cl, cell_infos.cell_degree() );
@@ -1464,8 +1477,8 @@ class contact_contribution {
         // std::cout << Fc1.transpose() << std::endl;
 
         // friction contribution
-        if ( m_rp.m_frot_type != NO_FRICTION ) {
-            if ( m_rp.m_frot_type == TRESCA ) {
+        if ( m_rp.m_frot_type != FrictionType::NO_FRICTION ) {
+            if ( m_rp.m_frot_type == FrictionType::TRESCA ) {
                 if ( m_rp.isUnsteady() ) {
                     // compute (phi_t_theta, [phi_t_1(v)]_s)_FC / gamma
                     F_cont += make_hho_threshold_tresca( cl, ET, uTF, vTF, cell_infos );
@@ -1487,7 +1500,7 @@ class contact_contribution {
                         K_cont += make_hho_matrix_tresca( cl, ET, uTF, uTF, cell_infos );
                     }
                 }
-            } else if ( m_rp.m_frot_type == COULOMB ) {
+            } else if ( m_rp.m_frot_type == FrictionType::COULOMB ) {
                 if ( m_rp.isUnsteady() ) {
                     // compute (phi_t_theta, [phi_t_1(v)]_s)_FC / gamma
                     F_cont += make_hho_threshold_coulomb( cl, ET, uTF, vTF, cell_infos );
@@ -1535,15 +1548,8 @@ class contact_contribution {
                       const scalar_type gamma_n_F,
                       const point_type &pt ) const {
         if ( m_bnd.contact_boundary_type( fc ) == disk::SIGNORINI_CELL )
-            return eval_phi_n_uT( fc,
-                                  ET_uTF,
-                                  gb,
-                                  cb,
-                                  uTF,
-                                  nc.reference_normal,
-                                  nc.kinematic_normal,
-                                  gamma_n_F,
-                                  pt );
+            return eval_phi_n_uT(
+                fc, ET_uTF, gb, cb, uTF, nc.reference_normal, nc.kinematic_normal, gamma_n_F, pt );
         return eval_phi_n_uF( fc,
                               ET_uTF,
                               gb,
@@ -1584,21 +1590,16 @@ class contact_contribution {
                 const auto qps = integrate( m_msh, fc, 2 * qp_deg + 2 );
                 const auto hF = diameter( m_msh, fc );
                 const auto gamma_n_F = m_rp.gamma_0_n() / hF;
-                const auto nc = NormalKinematics(
-                    m_cont_kine, m_msh, fc, fb, vector_type( uTF.segment( offset, fbs ) ),
-                    normal( m_msh, cl, fc ) );
+                const auto nc = NormalKinematics( m_cont_kine,
+                                                  m_msh,
+                                                  fc,
+                                                  fb,
+                                                  vector_type( uTF.segment( offset, fbs ) ),
+                                                  normal( m_msh, cl, fc ) );
 
                 for ( auto &qp : qps ) {
-                    const scalar_type phi_n = eval_phi_n_trace( fc,
-                                                                cb,
-                                                                fb,
-                                                                ET_uTF,
-                                                                gb,
-                                                                uTF,
-                                                                offset,
-                                                                nc,
-                                                                gamma_n_F,
-                                                                qp.point() );
+                    const scalar_type phi_n = eval_phi_n_trace(
+                        fc, cb, fb, ET_uTF, gb, uTF, offset, nc, gamma_n_F, qp.point() );
                     const scalar_type sig_nn =
                         eval_stress_nn( ET_uTF, gb, nc.reference_normal, qp.point() );
                     const scalar_type neg = make_proj_Rmin( phi_n );
@@ -1619,7 +1620,7 @@ class contact_contribution {
                              const vector_type &uTF,
                              const vector_type &wTF,
                              const scalar_type c_N = scalar_type( 1 ) ) const {
-        if ( m_rp.m_frot_type == NO_FRICTION )
+        if ( m_rp.m_frot_type == FrictionType::NO_FRICTION )
             return scalar_type( 0 );
 
         const auto cb = make_vector_monomial_basis( m_msh, cl, cell_infos.cell_degree() );
@@ -1647,23 +1648,15 @@ class contact_contribution {
                 const auto gamma_n_F = m_rp.gamma_0_n() / hF;
                 const vector_type uF = uTF.segment( offset, fbs );
                 const vector_type wF = wTF.segment( offset, fbs );
-                const auto nc = NormalKinematics( m_cont_kine, m_msh, fc, fb, uF,
-                                                  normal( m_msh, cl, fc ) );
+                const auto nc =
+                    NormalKinematics( m_cont_kine, m_msh, fc, fb, uF, normal( m_msh, cl, fc ) );
 
                 for ( auto &qp : qps ) {
                     const vector_static sigma_nt =
                         eval_stress_nt( ET_uTF, gb, nc.reference_normal, qp.point() );
 
-                    const scalar_type phi_n = eval_phi_n_trace( fc,
-                                                                cb,
-                                                                fb,
-                                                                ET_uTF,
-                                                                gb,
-                                                                uTF,
-                                                                offset,
-                                                                nc,
-                                                                gamma_n_F,
-                                                                qp.point() );
+                    const scalar_type phi_n = eval_phi_n_trace(
+                        fc, cb, fb, ET_uTF, gb, uTF, offset, nc, gamma_n_F, qp.point() );
 
                     vector_static proj = vector_static::Zero();
                     if ( phi_n < scalar_type( 0 ) ) {
@@ -1958,8 +1951,8 @@ class contact_contribution {
     }
 
     template < typename GradBasis >
-    matrix_static eval_stress( const vector_type &ET_uTF, const GradBasis &gb,
-                               const point_type pt ) const {
+    matrix_static
+    eval_stress( const vector_type &ET_uTF, const GradBasis &gb, const point_type pt ) const {
         const auto gphi = gb.eval_functions( pt );
 
         const matrix_static Eu = disk::eval( ET_uTF, gphi );

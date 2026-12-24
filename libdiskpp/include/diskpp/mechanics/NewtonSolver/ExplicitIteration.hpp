@@ -117,14 +117,24 @@ class ExplicitIteration : public GenericIteration< MeshType > {
                 switch ( rp.getNonLinearSolver() ) {
                 case NonLinearSolverType::EXPLICIT: {
 
-                    const auto hT = diameter( msh, cl );
+                    switch ( rp.getMassStabilizationType() ) {
+                    case MassStabilizationType::AUTO:
+                    case MassStabilizationType::DG: {
+                        // matrice de mass + stab (scaling hT^-1 in stab)
+                        lhs = this->m_dyna.mass_matrix_stabilized( msh, cl, degree_infos );
 
-                    // matrice de mass + stab (scaling hT^-1 in stab)
-                    lhs = ( rho * hT * hT ) *
-                          make_vector_dg_stabilization( msh, cl, degree_infos, false );
+                        break;
+                    }
+                    case MassStabilizationType::NO: {
+                        throw std::invalid_argument(
+                            "Only stabilized mass matrix is possible with explicit scheme" );
+                        break;
+                    }
 
-                    lhs.topLeftCorner( num_cell_dofs, num_cell_dofs ) +=
-                        this->m_dyna.mass_matrix( msh, cl, degree_infos );
+                    default:
+                        throw std::invalid_argument( "Mass matrix option is unknown." );
+                        break;
+                    }
                     break;
                 }
                 default: {

@@ -293,14 +293,27 @@ class NonLinearSolver {
 
     void
     _setInitialState() {
+
         const bool small_def = m_behavior.getDeformation() == SMALL_DEF;
-        const auto depl = m_fields.getField( 0, FieldName::DEPL );
+        auto depl = m_fields.getField( 0, FieldName::DEPL );
+        auto vite = m_fields.getField( 0, FieldName::DEPL );
+        auto acce = m_fields.getField( 0, FieldName::DEPL );
 
         for ( auto &cl : m_msh ) {
             const auto c_id = m_msh.lookup( cl );
             const auto di = m_degree_infos.cellDegreeInfo( m_msh, cl );
 
-            const auto uTF = depl.at( c_id );
+            auto uTF = depl.at( c_id );
+
+            // apply bnd
+            apply_dirichlet( m_msh, cl, di, m_bnd, uTF );
+
+            if ( m_rp.getNonLinearSolver() == NonLinearSolverType::EXPLICIT ) {
+                // check before that only homogenuous Dirichlet is applied
+                apply_dirichlet( m_msh, cl, di, m_bnd, vite.at( c_id ) );
+                apply_dirichlet( m_msh, cl, di, m_bnd, acce.at( c_id ) );
+            }
+
             matrix_type gr;
             if ( m_rp.m_precomputation ) {
                 gr = m_data.m_gradient_precomputed.at( c_id );
@@ -671,7 +684,19 @@ class NonLinearSolver {
 
     SolverInfo compute() {
 
-        m_bnd.setTime( -1.0 );
+        // list of time step
+        ListOfTimeStep< scalar_type > list_time_step;
+        if ( m_rp.m_has_user_end_time )
+            list_time_step =
+                ListOfTimeStep< scalar_type >( m_rp.m_time_step, m_rp.m_user_end_time );
+        else
+            list_time_step = ListOfTimeStep< scalar_type >( m_rp.m_time_step );
+
+        if ( m_rp.isUnsteady() ) {
+            list_time_step.checkConstantTimeStep();
+        }
+
+        m_bnd.setTime( list_time_step.getCurrentTimeStep().start_time() );
         this->check_bnd();
 
         // save parameters
@@ -745,18 +770,6 @@ class NonLinearSolver {
             dt_crit = ( ck * h_min / vp ) * m_rp.getCFLFactor();
 
             std::cout << "** Critical step: " << dt_crit << std::endl;
-        }
-
-        // list of time step
-        ListOfTimeStep< scalar_type > list_time_step;
-        if ( m_rp.m_has_user_end_time )
-            list_time_step =
-                ListOfTimeStep< scalar_type >( m_rp.m_time_step, m_rp.m_user_end_time );
-        else
-            list_time_step = ListOfTimeStep< scalar_type >( m_rp.m_time_step );
-
-        if ( m_rp.isUnsteady() ) {
-            list_time_step.checkConstantTimeStep();
         }
 
         if ( m_verbose )
@@ -847,6 +860,7 @@ class NonLinearSolver {
                     list_time_step.splitCurrentTimeStep();
                     m_behavior.restore();
                     m_fields.restore();
+                    m_stab_manager.restore();
                 }
             } else {
                 list_time_step.removeCurrentTimeStep();
@@ -855,7 +869,7 @@ class NonLinearSolver {
                 m_fields.update();
 
                 if ( time_saving_all ||
-                     ( time_saving && ( m_rp.m_time_save.front() < current_time + 1E-5 ) ) ) {
+                     ( time_saving && ( m_rp.m_time_save.front() < current_time + 1e-8 ) ) ) {
                     std::cout << "** Save results" << std::endl;
                     const auto gmsh_directory = m_output.output_directory() / "gmsh";
 

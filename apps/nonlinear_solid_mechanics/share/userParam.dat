@@ -46,4 +46,6 @@ Dynamic
 STATIC
 CFL
 0.9
+MassStabType
+AUTO
 EndParameters

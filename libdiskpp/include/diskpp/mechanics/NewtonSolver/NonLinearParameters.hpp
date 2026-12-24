@@ -44,17 +44,17 @@ namespace disk {
 
 namespace mechanics {
 
-enum StabilizationType : int { HDG = 0, HHO = 1, HHO_SYM = 4, NO = 2, DG = 3 };
+enum class StabilizationType : int { HDG = 0, HHO = 1, HHO_SYM = 4, NO = 2, DG = 3 };
 
-enum FrictionType : int {
+enum class FrictionType : int {
     NO_FRICTION = 0,
     TRESCA = 1,
     COULOMB = 2,
 };
 
-enum ContactKinematics : int { REFERENCE, CURRENT_NORMAL };
+enum class ContactKinematics : int { REFERENCE, CURRENT_NORMAL };
 
-enum DynamicType : int {
+enum class DynamicType : int {
     STATIC = 0,
     NEWMARK = 1,
     BACKWARD_EULER = 2,
@@ -63,7 +63,9 @@ enum DynamicType : int {
     LEAP_FROG = 5,
 };
 
-enum NonLinearSolverType {
+enum class MassStabilizationType : int { AUTO = 0, NO = 2, DG = 3 };
+
+enum class NonLinearSolverType {
     NEWTON,
     PICARD,
     QNEWTON_BDIAG_JACO,
@@ -72,7 +74,7 @@ enum NonLinearSolverType {
     EXPLICIT,
 };
 
-enum LineSearchType {
+enum class LineSearchType {
     NO_LS,
     RELAXATION,
     AITKEN,
@@ -303,6 +305,28 @@ LineSearchName( const LineSearchType &type ) {
     throw std::invalid_argument( "Case not supported" );
 }
 
+std::string
+MassStabilizationName( const MassStabilizationType &type ) {
+    switch ( type ) {
+    case MassStabilizationType::AUTO: {
+        return "AUTO";
+        break;
+    }
+    case MassStabilizationType::NO: {
+        return "NO";
+        break;
+    }
+    case MassStabilizationType::DG: {
+        return "DG";
+        break;
+    }
+    default:
+        break;
+    }
+
+    throw std::invalid_argument( "Case not supported" );
+}
+
 std::string BoolName( bool value ) { return value ? "TRUE" : "FALSE"; }
 
 template < typename T >
@@ -331,6 +355,7 @@ class NonLinearParameters {
     DynamicType m_dyna_type;                // type of dyna
     std::map< std::string, T > m_dyna_para; // list of parameters
     T m_cfl_factor;                         // CFL factor
+    MassStabilizationType m_mass_stab_type; // type of stabilization for mass matrix
 
     // Impose the contact condition on the cell trace (SIGNORINI_CELL) instead of the
     // face unknowns (SIGNORINI_FACE).
@@ -383,7 +408,8 @@ class NonLinearParameters {
           m_lin_solv( solvers::direct_solver::autosel ),
           m_nlin_solv( NonLinearSolverType::NEWTON ),
           m_lsearch( LineSearchType::NO_LS ),
-          m_cfl_factor( 0.99 ) {
+          m_cfl_factor( 0.99 ),
+          m_mass_stab_type( MassStabilizationType::AUTO ) {
         m_time_step.push_back( std::make_pair( m_user_end_time, 1 ) );
     }
 
@@ -423,6 +449,8 @@ class NonLinearParameters {
         std::cout << " - LineSearch: " << LineSearchName( m_lsearch ) << std::endl;
         std::cout << " - Precomputation: " << BoolName( m_precomputation ) << std::endl;
         std::cout << " - Dynamic scheme: " << DynaSchemeName( m_dyna_type ) << std::endl;
+        std::cout << " - Mass stabilization: " << MassStabilizationName( m_mass_stab_type )
+                  << std::endl;
         std::cout << " - CFL factor: " << m_cfl_factor << std::endl;
         std::cout << " - Contact type: "
                   << ( m_signorini_cell ? "SIGNORINI_CELL" : "SIGNORINI_FACE" ) << std::endl;
@@ -641,6 +669,20 @@ class NonLinearParameters {
             } else if ( keyword == "CFL" ) {
                 ifs >> m_cfl_factor;
                 line++;
+            } else if ( keyword == "MASSSTABTYPE" ) {
+                std::string type;
+                ifs >> type;
+                type = toUpper( type );
+                line++;
+                if ( type == "AUTO" )
+                    m_mass_stab_type = MassStabilizationType::AUTO;
+                else if ( type == "DG" )
+                    m_mass_stab_type = MassStabilizationType::DG;
+                else if ( type == "NO" ) {
+                    m_mass_stab_type = MassStabilizationType::NO;
+                } else {
+                    error_keyword( line, keyword, type );
+                }
             } else if ( keyword == "NLSOLVER" ) {
                 std::string type;
                 ifs >> type;
@@ -841,6 +883,9 @@ class NonLinearParameters {
         ofs << "CFL\n";
         ofs << m_cfl_factor << '\n';
 
+        ofs << "MassStabType\n";
+        ofs << MassStabilizationName( m_mass_stab_type ) << '\n';
+
         ofs << "EndParameters\n";
 
         if ( !ofs ) {
@@ -881,7 +926,10 @@ class NonLinearParameters {
 
     bool getPrecomputation() const { return m_precomputation; }
 
-    bool isUnsteady() const { return m_dyna_type != STATIC; }
+    bool
+    isUnsteady() const {
+        return m_dyna_type != DynamicType::STATIC;
+    }
 
     DynamicType getUnsteadyScheme() const { return m_dyna_type; }
 
@@ -935,6 +983,11 @@ class NonLinearParameters {
     ContactKinematics
     getContactKinematics() const {
         return m_cont_kine;
+    }
+
+    auto
+    getMassStabilizationType() const {
+        return m_mass_stab_type;
     }
 };
 

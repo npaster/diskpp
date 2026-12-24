@@ -91,10 +91,10 @@ class NewtonIteration : public GenericIteration< MeshType > {
 
         std::vector< vector_type > resi_cells;
 
-        std::vector< vector_type > acce_cells;
+        std::vector< vector_type > acce;
         std::vector< vector_type > vite;
         if ( this->m_dyna.enable() ) {
-            acce_cells = fields.getCurrentField( FieldName::ACCE_CELLS );
+            acce = fields.getCurrentField( FieldName::ACCE );
             vite = fields.getCurrentField( FieldName::VITE );
             resi_cells.resize( msh.cells_size() );
         }
@@ -167,11 +167,11 @@ class NewtonIteration : public GenericIteration< MeshType > {
 
             // Dynamic contribution
             if ( this->m_dyna.enable() ) {
-                this->m_dyna.compute( msh, cl, degree_infos, huT, acce_cells.at( cell_i ),
-                                      this->m_time_step );
+                this->m_dyna.compute(
+                    msh, cl, degree_infos, huT, acce.at( cell_i ), this->m_time_step );
                 if ( !this->m_dyna.isExplicit() ) {
-                    lhs.topLeftCorner( num_cell_dofs, num_cell_dofs ) += this->m_dyna.K_iner;
-                    rhs.head( num_cell_dofs ) += this->m_dyna.R_iner;
+                    lhs += this->m_dyna.K_iner;
+                    rhs += this->m_dyna.R_iner;
                 }
                 ai.m_time_dyna += this->m_dyna.time_dyna;
             }
@@ -184,10 +184,6 @@ class NewtonIteration : public GenericIteration< MeshType > {
 
             if ( this->m_dyna.isExplicit() ) {
                 tc.tic();
-
-                const auto num_cell_dofs = acce_cells.at( cell_i ).size();
-                const auto num_tot_dofs = lhs.rows();
-                const auto num_faces_dofs = num_tot_dofs - num_cell_dofs;
 
                 this->m_AL[cell_i] = matrix_type::Zero( num_cell_dofs, num_faces_dofs );
                 this->m_bL[cell_i] = vector_type::Zero( num_cell_dofs );

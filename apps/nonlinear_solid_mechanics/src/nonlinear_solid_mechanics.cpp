@@ -109,7 +109,7 @@ main( int argc, char **argv ) {
     mesh_filename = argv[0];
 
     /* Define study parameters to use */
-    const STUDY study = STUDY::GV_3D;
+    const STUDY study = STUDY::TAYLOR_ROD;
 
     addAdditionalParameters( study, rp );
 

@@ -137,8 +137,8 @@ bool is_inside( const raw_simplex< point< T, 3 >, 3 > &rs, const point< T, 3 > &
     const auto pts = rs.points();
     const auto bar = barycenter( rs );
 
-    const std::vector< std::array< int, 3 > > faces = {
-        { 0, 1, 2 }, { 1, 2, 3 }, { 0, 2, 3 }, { 0, 1, 3 }
+    const std::array< std::array< int, 3 >, 4 > faces = {
+        { { 0, 1, 2 }, { 1, 2, 3 }, { 0, 2, 3 }, { 0, 1, 3 } }
     };
 
     auto f_face = [&bar, &pts, &faces]( const int &face_id ) {

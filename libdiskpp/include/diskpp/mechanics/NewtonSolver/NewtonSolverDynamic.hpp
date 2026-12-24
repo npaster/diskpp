@@ -36,6 +36,7 @@
 #include "diskpp/quadratures/quadratures.hpp"
 
 #include <cassert>
+#include <iostream>
 
 namespace disk {
 
@@ -122,8 +123,9 @@ class dynamic_computation {
 
     std::map< std::string, scalar_type > m_param;
     DynamicType m_scheme;
+    MassStabilizationType m_mass_stab_type;
 
-    std::vector< vector_type > m_acce_cells_pred, m_acce_pred;
+    std::vector< vector_type > m_acce_pred;
 
   public:
     matrix_type K_iner;
@@ -136,6 +138,7 @@ class dynamic_computation {
     dynamic_computation( const NonLinearParameters< scalar_type > &rp ) {
         m_param = rp.getUnsteadyParameters();
         m_scheme = rp.getUnsteadyScheme();
+        m_mass_stab_type = rp.getMassStabilizationType();
 
         // for (auto &[key, val] : m_param) {
         //     std::cout << key << " : " << val << std::endl;
@@ -155,8 +158,6 @@ class dynamic_computation {
                      const TimeStep< scalar_type > &time_step,
                      MultiTimeField< scalar_type > &fields ) {
         if ( this->enable() ) {
-            m_acce_cells_pred.clear();
-            m_acce_cells_pred.resize( msh.cells_size() );
             m_acce_pred.clear();
             m_acce_pred.resize( msh.cells_size() );
 
@@ -166,6 +167,7 @@ class dynamic_computation {
                 acce.resize( msh.cells_size() );
                 acce_cells.resize( msh.cells_size() );
 
+                const auto depl_curr = fields.getCurrentField( FieldName::DEPL );
                 const auto depl_prev = fields.getField( -1, FieldName::DEPL );
                 const auto velo_prev = fields.getField( -1, FieldName::VITE );
                 const auto acce_prev = fields.getField( -1, FieldName::ACCE );
@@ -178,15 +180,14 @@ class dynamic_computation {
 
                 for ( auto &cl : msh ) {
                     const auto c_id = msh.lookup( cl );
-                    const auto c_idnfos = degree_infos.cellDegreeInfo( msh, cl );
-                    const auto num_cell_dofs = vector_cell_dofs( msh, c_idnfos );
+                    const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
+                    const auto num_cell_dofs = vector_cell_dofs( msh, cell_infos );
 
                     const vector_type acce_curr = cv * velo_prev[c_id] + ca * acce_prev[c_id];
                     const vector_type acce_pred = cd * depl_prev[c_id] + acce_curr;
                     m_acce_pred[c_id] = acce_pred;
-                    m_acce_cells_pred[c_id] = acce_pred.head( num_cell_dofs );
-                    acce[c_id] = -acce_curr;
-                    acce_cells[c_id] = -acce_curr.head( num_cell_dofs );
+                    acce[c_id] = cd * depl_curr[c_id] - acce_pred;
+                    acce_cells[c_id] = acce[c_id].head( num_cell_dofs );
                 }
 
                 fields.setCurrentField( FieldName::ACCE, acce );
@@ -210,16 +211,15 @@ class dynamic_computation {
                 const scalar_type ca = ( 1.0 - theta ) / theta;
 
                 for ( auto &cl : msh ) {
-                    const auto c_idnfos = degree_infos.cellDegreeInfo( msh, cl );
-                    const auto num_cell_dofs = vector_cell_dofs( msh, c_idnfos );
+                    const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
+                    const auto num_cell_dofs = vector_cell_dofs( msh, cell_infos );
 
                     const auto c_id = msh.lookup( cl );
                     const vector_type acce_curr = cv * velo_prev[c_id] + ca * acce_prev[c_id];
                     const vector_type acce_pred = cd * depl_prev[c_id] + acce_curr;
                     m_acce_pred[c_id] = acce_pred;
-                    m_acce_cells_pred[c_id] = acce_pred.head( num_cell_dofs );
                     acce[c_id] = -acce_curr;
-                    acce_cells[c_id] = -acce_curr.head( num_cell_dofs );
+                    acce_cells[c_id] = acce[c_id].head( num_cell_dofs );
                 }
 
                 fields.setCurrentField( FieldName::ACCE, acce );
@@ -268,13 +268,25 @@ class dynamic_computation {
 
                     for ( auto &cl : msh ) {
                         const auto c_id = msh.lookup( cl );
-                        const matrix_type mm = this->mass_matrix( msh, cl, degree_infos );
+
+                        matrix_type mass_mat_cell;
+
+                        switch ( m_mass_stab_type ) {
+                        case MassStabilizationType::AUTO:
+                        case MassStabilizationType::NO:
+                            mass_mat_cell = this->mass_matrix_cell( msh, cl, degree_infos );
+                            break;
+                        default:
+                            throw std::invalid_argument( "Mass matrix option is unknown." );
+                            break;
+                        }
 
                         const vector_type depl_pred =
                             2.0 * depl_prev.at( c_id ) - depl_pprev.at( c_id );
 
                         const vector_type uT =
-                            dt2 * ( mm.ldlt().solve( resi_prev.at( c_id ) ) ) + depl_pred;
+                            dt2 * ( mass_mat_cell.ldlt().solve( resi_prev.at( c_id ) ) ) +
+                            depl_pred;
                         const auto vT = un_dt * ( uT - depl_prev.at( c_id ) );
                         const auto aT = un_dt * ( vT - vite_prev.at( c_id ) );
 
@@ -399,9 +411,13 @@ class dynamic_computation {
         return tc.elapsed();
     }
 
-    void compute( const mesh_type &msh, const cell_type &cl,
-                  const MeshDegreeInfo< mesh_type > &degree_infos, const vector_type &uTF,
-                  const vector_type &aT, const TimeStep< scalar_type > &time_step ) {
+    void
+    compute( const mesh_type &msh,
+             const cell_type &cl,
+             const MeshDegreeInfo< mesh_type > &degree_infos,
+             const vector_type &uTF,
+             const vector_type &aTF,
+             const TimeStep< scalar_type > &time_step ) {
         // Unsteady Computation
 
         time_dyna = 0.0;
@@ -411,10 +427,9 @@ class dynamic_computation {
         if ( this->enable() ) {
             const auto c_id = msh.lookup( cl );
 
-            const auto c_idnfos = degree_infos.cellDegreeInfo( msh, cl );
-            const auto cell_degree = c_idnfos.cell_degree();
-
-            const auto faces_infos = c_idnfos.facesDegreeInfo();
+            const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
+            const auto cell_degree = cell_infos.cell_degree();
+            const auto faces_infos = cell_infos.facesDegreeInfo();
 
             const auto num_cell_dofs =
                 vector_basis_size( cell_degree, mesh_type::dimension, mesh_type::dimension );
@@ -423,8 +438,8 @@ class dynamic_computation {
 
             const vector_type uT = uTF.head( num_cell_dofs );
 
-            R_iner = vector_type::Zero( num_cell_dofs );
-            K_iner = matrix_type::Zero( num_cell_dofs, num_cell_dofs );
+            R_iner = vector_type::Zero( num_total_dofs );
+            K_iner = matrix_type::Zero( num_total_dofs, num_total_dofs );
 
             switch ( m_scheme ) {
             case DynamicType::NEWMARK:
@@ -439,13 +454,25 @@ class dynamic_computation {
                     c0 = theta * theta;
                 }
 
-                const matrix_type mass_mat = this->mass_matrix( msh, cl, degree_infos );
+                matrix_type mass_mat;
+
+                switch ( m_mass_stab_type ) {
+                case MassStabilizationType::AUTO:
+                case MassStabilizationType::NO:
+                    mass_mat = this->mass_matrix( msh, cl, degree_infos );
+                    break;
+                case MassStabilizationType::DG:
+                    mass_mat = this->mass_matrix_stabilized( msh, cl, degree_infos );
+                    break;
+                default:
+                    throw std::invalid_argument( "Mass matrix option is unknown." );
+                    break;
+                }
 
                 const auto coeff = 1.0 / ( c0 * dt * dt );
 
                 K_iner = coeff * mass_mat;
-
-                R_iner -= mass_mat * aT;
+                R_iner -= mass_mat * aTF;
                 break;
             }
             case DynamicType::LEAP_FROG: {
@@ -461,16 +488,56 @@ class dynamic_computation {
         time_dyna += tc.elapsed();
     }
 
-    matrix_type mass_matrix( const mesh_type &msh, const cell_type &cl,
-                             const MeshDegreeInfo< mesh_type > &degree_infos ) const {
+    matrix_type
+    mass_matrix_cell( const mesh_type &msh,
+                      const cell_type &cl,
+                      const MeshDegreeInfo< mesh_type > &degree_infos ) const {
 
-        const auto c_idnfos = degree_infos.cellDegreeInfo( msh, cl );
-        const auto cell_degree = c_idnfos.cell_degree();
+        const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
+        const auto cell_degree = cell_infos.cell_degree();
 
         const auto cb = make_vector_monomial_basis( msh, cl, cell_degree );
 
         auto rho = m_param.at( "rho" );
         return rho * make_mass_matrix( msh, cl, cb );
+    };
+
+    matrix_type mass_matrix( const mesh_type &msh, const cell_type &cl,
+                             const MeshDegreeInfo< mesh_type > &degree_infos ) const {
+
+        const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
+        const auto num_cell_dofs = vector_cell_dofs( msh, cell_infos );
+        const auto faces_infos = cell_infos.facesDegreeInfo();
+        const auto num_faces_dofs = vector_faces_dofs( msh, faces_infos );
+        const auto num_total_dofs = num_cell_dofs + num_faces_dofs;
+
+        matrix_type lhs = matrix_type::Zero( num_total_dofs, num_total_dofs );
+
+        auto rho = m_param.at( "rho" );
+        const auto mass_cell = this->mass_matrix_cell( msh, cl, degree_infos );
+        lhs.topLeftCorner( num_cell_dofs, num_cell_dofs ) = mass_cell;
+        return lhs;
+    };
+
+    matrix_type
+    mass_matrix_stabilized( const mesh_type &msh,
+                            const cell_type &cl,
+                            const MeshDegreeInfo< mesh_type > &degree_infos ) const {
+
+        auto rho = m_param.at( "rho" );
+        const auto hT = diameter( msh, cl );
+
+        // matrice de mass + stab (scaling hT^-1 in stab)
+        matrix_type lhs =
+            ( rho * hT * hT ) * make_vector_dg_stabilization( msh, cl, degree_infos, false );
+
+        const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
+        const auto num_cell_dofs = vector_cell_dofs( msh, cell_infos );
+
+        lhs.topLeftCorner( num_cell_dofs, num_cell_dofs ) +=
+            this->mass_matrix_cell( msh, cl, degree_infos );
+
+        return lhs;
     };
 };
 
