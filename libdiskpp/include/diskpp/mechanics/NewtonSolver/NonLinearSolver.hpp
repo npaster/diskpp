@@ -729,7 +729,8 @@ class NonLinearSolver {
                 std::sqrt( ( mater.getLambda() + 2.0 * mater.getMu() ) / mater.getRho() );
             dt_crit = ( ck * h_min / vp ) * m_rp.getCFLFactor();
 
-            std::cout << "** Critical step: " << dt_crit << std::endl;
+            if ( m_verbose )
+                std::cout << "** Critical step: " << dt_crit << std::endl;
         }
 
         if ( m_verbose )

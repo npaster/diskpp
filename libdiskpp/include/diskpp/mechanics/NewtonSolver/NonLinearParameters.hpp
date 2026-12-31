@@ -961,6 +961,11 @@ class NonLinearParameters {
 
     auto getCFLFactor() const { return m_cfl_factor; }
 
+    void
+    setCFLFactor( T cfl_factor ) {
+        m_cfl_factor = cfl_factor;
+    }
+
     void setUnsteadyParameters( const std::map< std::string, T > dyna_para ) {
         m_dyna_para = dyna_para;
     }

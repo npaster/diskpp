@@ -38,13 +38,17 @@
 
 struct error_type {
     int degree;
+    int cell_degree;
     int nb_dof;
     double h;
     long double error_L2;
     long double error_H1;
+    long double error_L2_velo;
+    long double error_L2_acce;
 };
 
-void usage( const char *progname ) {
+void
+usage( const char *progname ) {
     printf( "Usage: %s <options> <filename>\n\n", progname );
     printf( "    -2: test 2D mesh (default)\n" );
     printf( "    -3: test 3D mesh\n" );
@@ -54,9 +58,10 @@ void usage( const char *progname ) {
 }
 
 template < template < typename, size_t, typename > class Mesh, typename T, typename Storage >
-error_type run_linear_elasticity_solver( const Mesh< T, 2, Storage > &msh,
-                                         disk::mechanics::NonLinearParameters< T > &rp,
-                                         const disk::mechanics::MaterialData< T > &material_data ) {
+error_type
+run_linear_elasticity_solver( const Mesh< T, 2, Storage > &msh,
+                              disk::mechanics::NonLinearParameters< T > &rp,
+                              const disk::mechanics::MaterialData< T > &material_data ) {
     typedef Mesh< T, 2, Storage > mesh_type;
     typedef disk::static_vector< T, 2 > result_type;
     typedef disk::static_matrix< T, 2, 2 > grad_type;
@@ -69,12 +74,8 @@ error_type run_linear_elasticity_solver( const Mesh< T, 2, Storage > &msh,
     T h_min = minimum_diameter( msh );
     T vp = std::sqrt( ( material_data.getLambda() + 2.0 * material_data.getMu() ) /
                       material_data.getRho() );
-    const auto dt_crit = h_min / vp;
-    T CFL = 0.9;
-    if ( rp.getUnsteadyScheme() == disk::mechanics::DynamicType::LEAP_FROG ) {
-        CFL /= std::max( 1.0, rp.getStabilizationParameter() );
-    }
-    const T dt = CFL * dt_crit;
+    const auto dt_crit = h_min / vp * ( 1.0 / std::pow( rp.getCellDegree() + 1., 2 ) );
+    const T dt = 0.5 * rp.getCFLFactor() * dt_crit;
     std::cout << "dt=" << dt << std::endl;
     rp.setTimeStep( 1.0, (int)std::round( 1.0 / dt ) );
 
@@ -157,31 +158,31 @@ error_type run_linear_elasticity_solver( const Mesh< T, 2, Storage > &msh,
         solve_info.printInfo();
     }
 
-    // nl.output_discontinuous_field( "depl_disc.msh", disk::mechanics::FieldName::DEPL_CELLS );
-
     error_type error;
     error.h = average_diameter( msh );
     error.degree = rp.m_face_degree;
+    error.cell_degree = rp.m_cell_degree;
     error.nb_dof = nl.numberOfDofs();
     error.error_L2 = nl.compute_l2_error(
         disk::mechanics::FieldName::DEPL_CELLS,
         [displacement]( const disk::point< T, 2 > &p ) { return displacement( p, 1.0 ); } );
-    error.error_H1 = nl.compute_l2_error(
+    error.error_L2_velo = nl.compute_l2_error(
+        disk::mechanics::FieldName::VITE_CELLS,
+        [velocity]( const disk::point< T, 2 > &p ) { return velocity( p, 1.0 ); } );
+    error.error_L2_acce = nl.compute_l2_error(
         disk::mechanics::FieldName::ACCE_CELLS,
         [acceleration]( const disk::point< T, 2 > &p ) { return acceleration( p, 1.0 ); } );
-    // error.error_H1 = nl.compute_H1_error([displacement](const disk::point<T,
-    // 2> &p)
-    //                                      { return displacement(p, 1.0); });
+    error.error_H1 = nl.compute_H1_error(
+        [displacement]( const disk::point< T, 2 > &p ) { return displacement( p, 1.0 ); } );
 
-    // std::cout << error.error_L2 << ", " << error.error_H1 << std::endl;
-    // throw std::runtime_error( "error" );
     return error;
 }
 
 template < template < typename, size_t, typename > class Mesh, typename T, typename Storage >
-error_type run_linear_elasticity_solver( const Mesh< T, 3, Storage > &msh,
-                                         disk::mechanics::NonLinearParameters< T > &rp,
-                                         const disk::mechanics::MaterialData< T > &material_data ) {
+error_type
+run_linear_elasticity_solver( const Mesh< T, 3, Storage > &msh,
+                              disk::mechanics::NonLinearParameters< T > &rp,
+                              const disk::mechanics::MaterialData< T > &material_data ) {
     typedef Mesh< T, 3, Storage > mesh_type;
     typedef disk::static_vector< T, 3 > result_type;
     typedef disk::static_matrix< T, 3, 3 > grad_type;
@@ -194,45 +195,65 @@ error_type run_linear_elasticity_solver( const Mesh< T, 3, Storage > &msh,
     T h_min = minimum_diameter( msh );
     T vp = std::sqrt( ( material_data.getLambda() + 2.0 * material_data.getMu() ) /
                       material_data.getRho() );
-    const auto dt_crit = h_min / vp;
-    T CFL = 1.0;
-    if ( rp.getUnsteadyScheme() == disk::mechanics::DynamicType::LEAP_FROG ) {
-        CFL /= std::max( 1.0, rp.getStabilizationParameter() );
-    }
-    const T dt = CFL * dt_crit;
+    const auto dt_crit = h_min / vp * ( 1.0 / std::pow( rp.getCellDegree() + 1., 2 ) );
+    const T dt = 0.5 * rp.getCFLFactor() * dt_crit;
     std::cout << "dt=" << dt << std::endl;
     rp.setTimeStep( 1.0, (int)std::round( 1.0 / dt ) );
 
-    auto load = [material_data]( const disk::point< T, 3 > &p, const T &time ) -> result_type {
-        const T lambda = material_data.getLambda();
-        const T mu = material_data.getMu();
+    auto func_space = [material_data]( const disk::point< T, 3 > &p ) -> result_type {
+        const T coeff = 1.0 / ( 1 + material_data.getLambda() );
 
-        T fx = lambda * cos( M_PI * ( p.x() + p.y() ) ) -
-               2.0 * mu *
-                   ( ( 4 * lambda + 4 ) * sin( 2 * M_PI * p.y() ) * cos( 2 * M_PI * p.x() ) +
-                     sin( M_PI * p.x() ) * sin( M_PI * p.y() ) ) +
-               2.0 * mu *
-                   ( 2.0 * lambda * sin( 2 * M_PI * p.y() ) + 2.0 * sin( 2 * M_PI * p.y() ) +
-                     0.5 * cos( M_PI * ( p.x() + p.y() ) ) );
-        T fy = lambda * cos( M_PI * ( p.x() + p.y() ) ) +
-               2.0 * mu *
-                   ( ( 4 * lambda + 4 ) * sin( 2 * M_PI * p.x() ) * cos( 2 * M_PI * p.y() ) -
-                     sin( M_PI * p.x() ) * sin( M_PI * p.y() ) ) -
-               2.0 * mu *
-                   ( 2.0 * lambda * sin( 2 * M_PI * p.x() ) + 2.0 * sin( 2 * M_PI * p.x() ) -
-                     0.5 * cos( M_PI * ( p.x() + p.y() ) ) );
+        T ux = sin( 2 * M_PI * p.y() ) * ( cos( 2 * M_PI * p.x() ) - 1 ) +
+               coeff * sin( M_PI * p.x() ) * sin( M_PI * p.y() );
 
-        return -M_PI * M_PI / ( lambda + 1 ) * result_type { fx, fy, 0 };
+        T uy = -sin( 2 * M_PI * p.x() ) * ( cos( 2 * M_PI * p.y() ) - 1 ) +
+               coeff * sin( M_PI * p.x() ) * sin( M_PI * p.y() );
+
+        T uz = 0.0;
+
+        return result_type { ux, uy, uz };
     };
 
-    auto displacement = [material_data]( const disk::point< T, 3 > &p,
-                                         const T &time ) -> result_type {
-        T fx = sin( 2 * M_PI * p.y() ) * ( cos( 2 * M_PI * p.x() ) - 1 ) +
-               1.0 / ( 1 + material_data.getLambda() ) * sin( M_PI * p.x() ) * sin( M_PI * p.y() );
-        T fy = -sin( 2 * M_PI * p.x() ) * ( cos( 2 * M_PI * p.y() ) - 1 ) +
-               1.0 / ( 1 + material_data.getLambda() ) * sin( M_PI * p.x() ) * sin( M_PI * p.y() );
+    auto displacement = [material_data, func_space]( const disk::point< T, 3 > &p,
+                                                     const T &time ) -> result_type {
+        return time * time * func_space( p );
+    };
 
-        return time * result_type { fx, fy, 0 };
+    auto velocity = [material_data, func_space]( const disk::point< T, 3 > &p,
+                                                 const T &time ) -> result_type {
+        return 2.0 * time * func_space( p );
+    };
+
+    auto acceleration = [material_data, func_space]( const disk::point< T, 3 > &p,
+                                                     const T &time ) -> result_type {
+        return 2.0 * func_space( p );
+    };
+
+    auto load = [material_data, acceleration]( const disk::point< T, 3 > &p,
+                                               const T &time ) -> result_type {
+        const T lambda = material_data.getLambda();
+        const T mu = material_data.getMu();
+        const T rho = material_data.getRho();
+        const T pi2t2 = M_PI * M_PI * time * time;
+
+        T fx = -mu * ( 4 * lambda * sin( 2 * M_PI * p.y() ) + 4 * sin( 2 * M_PI * p.y() ) +
+                       cos( M_PI * ( p.x() + p.y() ) ) ) -
+               ( 1.0 * lambda * cos( M_PI * ( p.x() + p.y() ) ) -
+                 2.0 * mu *
+                     ( ( 4 * lambda + 4 ) * sin( 2 * M_PI * p.y() ) * cos( 2 * M_PI * p.x() ) +
+                       sin( M_PI * p.x() ) * sin( M_PI * p.y() ) ) );
+
+        T fy = mu * ( 4 * lambda * sin( 2 * M_PI * p.x() ) + 4 * sin( 2 * M_PI * p.x() ) -
+                      cos( M_PI * ( p.x() + p.y() ) ) ) -
+               ( 1.0 * lambda * cos( M_PI * ( p.x() + p.y() ) ) +
+                 2.0 * mu *
+                     ( ( 4 * lambda + 4 ) * sin( 2 * M_PI * p.x() ) * cos( 2 * M_PI * p.y() ) -
+                       sin( M_PI * p.x() ) * sin( M_PI * p.y() ) ) );
+
+        T fz = 0.0;
+
+        return ( pi2t2 / ( lambda + 1 ) ) * result_type { fx, fy, fz } +
+               rho * acceleration( p, time );
     };
 
     Bnd_type bnd( msh );
@@ -247,8 +268,14 @@ error_type run_linear_elasticity_solver( const Mesh< T, 3, Storage > &msh,
 
     nl.initial_field(
         disk::mechanics::FieldName::DEPL,
-        [displacement]( const disk::point< T, 3 > &p ) { return displacement( p, 0.0 ); } );
+        [displacement]( const disk::point< T, 2 > &p ) { return displacement( p, 0.0 ); } );
+    nl.initial_field( disk::mechanics::FieldName::VITE,
+                      [velocity]( const disk::point< T, 2 > &p ) { return velocity( p, 0.0 ); } );
+    nl.initial_field(
+        disk::mechanics::FieldName::ACCE,
+        [acceleration]( const disk::point< T, 2 > &p ) { return acceleration( p, 0.0 ); } );
 
+    nl.addPointPlot( { 0.5, 0.5 }, "pointA.csv" );
     if ( nl.verbose() ) {
         std::cout << "Solving the problem ..." << '\n';
     }
@@ -262,74 +289,140 @@ error_type run_linear_elasticity_solver( const Mesh< T, 3, Storage > &msh,
     error_type error;
     error.h = average_diameter( msh );
     error.degree = rp.m_face_degree;
+    error.cell_degree = rp.m_cell_degree;
     error.nb_dof = nl.numberOfDofs();
     error.error_L2 = nl.compute_l2_displacement_error(
         [displacement]( const disk::point< T, 3 > &p ) { return displacement( p, 1.0 ); } );
     error.error_H1 = nl.compute_H1_error(
         [displacement]( const disk::point< T, 3 > &p ) { return displacement( p, 1.0 ); } );
+    error.error_L2_velo = nl.compute_l2_error(
+        disk::mechanics::FieldName::VITE_CELLS,
+        [velocity]( const disk::point< T, 3 > &p ) { return velocity( p, 1.0 ); } );
+    error.error_L2_acce = nl.compute_l2_error(
+        disk::mechanics::FieldName::ACCE_CELLS,
+        [acceleration]( const disk::point< T, 3 > &p ) { return acceleration( p, 1.0 ); } );
 
     return error;
 }
 
-void printResults( const std::vector< error_type > &error ) {
-    if ( error.size() > 0 ) {
-        std::ios::fmtflags f( std::cout.flags() );
-        std::cout.precision( 4 );
-        std::cout.setf( std::iostream::scientific, std::iostream::floatfield );
+void
+printResults( const std::vector< error_type > &error ) {
+    if ( error.empty() ) {
+        std::cout << "The file error is empty" << std::endl;
+        return;
+    }
 
-        std::cout << "Convergence test for k = " << error[0].degree << std::endl;
-        std::cout
-            << "-----------------------------------------------------------------------------------"
-            << std::endl;
-        std::cout
-            << "| Size mesh  |  L2 error  | Convergence |  H1 error  | Convergence |    Total   |"
-            << std::endl;
-        std::cout
-            << "|    h       |            |     rate    |            |     rate    | faces DOF  |"
-            << std::endl;
-        std::cout
-            << "-----------------------------------------------------------------------------------"
-            << std::endl;
+    // Save stream formatting
+    std::ios::fmtflags f( std::cout.flags() );
+    std::streamsize p = std::cout.precision();
 
-        std::string s_dof = " " + std::to_string( error[0].nb_dof ) + "                  ";
-        s_dof.resize( 10 );
+    std::cout.precision( 4 );
+    std::cout.setf( std::ios::scientific, std::ios::floatfield );
 
-        std::cout << "| " << error[0].h << " | " << error[0].error_L2 << " | "
-                  << "     -     "
-                  << " | " << error[0].error_H1 << " | "
-                  << "     -     "
-                  << " | " << s_dof << " |" << std::endl;
+    // Column widths
+    const int w = 12;
+    const int wr = 12;
+    const int wdof = 12;
 
-        for ( int i = 1; i < error.size(); i++ ) {
-            s_dof = " " + std::to_string( error[i].nb_dof ) + "                  ";
-            s_dof.resize( 10 );
-            double rate_depl = ( log10( error[i - 1].error_L2 ) - log10( error[i].error_L2 ) ) /
-                               ( log10( error[i - 1].h ) - log10( error[i].h ) );
-            double rate_stress = ( log10( error[i - 1].error_H1 ) - log10( error[i].error_H1 ) ) /
-                                 ( log10( error[i - 1].h ) - log10( error[i].h ) );
+    const int table_width = w + 8 * wr + wdof + 3 * 10 + 1;
 
-            std::cout << "| " << error[i].h << " | " << error[i].error_L2 << " |  " << rate_depl
-                      << " | " << error[i].error_H1 << " |  " << rate_stress << " | " << s_dof
-                      << " |" << std::endl;
+    std::string separator( table_width, '-' );
+
+    std::cout << "Convergence test for k = " << error[0].degree << " (l = " << error[0].cell_degree
+              << " )" << std::endl;
+
+    std::cout << separator << std::endl;
+
+    std::cout << "| " << std::setw( w ) << "Size mesh"
+              << " | " << std::setw( wr ) << "L2 error"
+              << " | " << std::setw( wr ) << "Convergence"
+              << " | " << std::setw( wr ) << "H1 error"
+              << " | " << std::setw( wr ) << "Convergence"
+              << " | " << std::setw( wr ) << "L2 velo"
+              << " | " << std::setw( wr ) << "Convergence"
+              << " | " << std::setw( wr ) << "L2 acce"
+              << " | " << std::setw( wr ) << "Convergence"
+              << " | " << std::setw( wdof ) << "Total DOF"
+              << " |" << std::endl;
+
+    std::cout << separator << std::endl;
+
+    for ( std::size_t i = 0; i < error.size(); ++i ) {
+
+        std::cout << "| " << std::setw( w ) << error[i].h << " | " << std::setw( wr )
+                  << error[i].error_L2;
+
+        // L2 convergence rate
+        if ( i == 0 ) {
+            std::cout << " | " << std::setw( wr ) << "-";
+        } else {
+            double rate =
+                ( std::log10( error[i - 1].error_L2 ) - std::log10( error[i].error_L2 ) ) /
+                ( std::log10( error[i - 1].h ) - std::log10( error[i].h ) );
+
+            std::cout << " | " << std::setw( wr ) << rate;
         }
 
-        std::cout
-            << "-----------------------------------------------------------------------------------"
-            << std::endl;
-        std::cout << "  " << std::endl;
-        std::cout.flags( f );
-    } else
-        std::cout << "The file error is empty" << std::endl;
+        // H1 error
+        std::cout << " | " << std::setw( wr ) << error[i].error_H1;
+
+        if ( i == 0 ) {
+            std::cout << " | " << std::setw( wr ) << "-";
+        } else {
+            double rate =
+                ( std::log10( error[i - 1].error_H1 ) - std::log10( error[i].error_H1 ) ) /
+                ( std::log10( error[i - 1].h ) - std::log10( error[i].h ) );
+
+            std::cout << " | " << std::setw( wr ) << rate;
+        }
+
+        // L2 velocity error
+        std::cout << " | " << std::setw( wr ) << error[i].error_L2_velo;
+
+        if ( i == 0 ) {
+            std::cout << " | " << std::setw( wr ) << "-";
+        } else {
+            double rate = ( std::log10( error[i - 1].error_L2_velo ) -
+                            std::log10( error[i].error_L2_velo ) ) /
+                          ( std::log10( error[i - 1].h ) - std::log10( error[i].h ) );
+
+            std::cout << " | " << std::setw( wr ) << rate;
+        }
+
+        // L2 acceleration error
+        std::cout << " | " << std::setw( wr ) << error[i].error_L2_acce;
+
+        if ( i == 0 ) {
+            std::cout << " | " << std::setw( wr ) << "-";
+        } else {
+            double rate = ( std::log10( error[i - 1].error_L2_acce ) -
+                            std::log10( error[i].error_L2_acce ) ) /
+                          ( std::log10( error[i - 1].h ) - std::log10( error[i].h ) );
+
+            std::cout << " | " << std::setw( wr ) << rate;
+        }
+
+        // Number of DOFs
+        std::cout << " | " << std::setw( wdof ) << error[i].nb_dof << " |" << std::endl;
+    }
+
+    std::cout << separator << std::endl;
+    std::cout << std::endl;
+
+    // Restore stream formatting
+    std::cout.flags( f );
+    std::cout.precision( p );
 }
 
 template < typename T >
-void test_triangles_fvca5( disk::mechanics::NonLinearParameters< T > &rp,
-                           const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_triangles_fvca5( disk::mechanics::NonLinearParameters< T > &rp,
+                      const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 4;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -350,13 +443,14 @@ void test_triangles_fvca5( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_triangles_netgen( disk::mechanics::NonLinearParameters< T > &rp,
-                            const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_triangles_netgen( disk::mechanics::NonLinearParameters< T > &rp,
+                       const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 4;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -377,13 +471,14 @@ void test_triangles_netgen( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_hexagons( disk::mechanics::NonLinearParameters< T > &rp,
-                    const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_hexagons( disk::mechanics::NonLinearParameters< T > &rp,
+               const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 5;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -392,7 +487,6 @@ void test_hexagons( disk::mechanics::NonLinearParameters< T > &rp,
     paths.push_back( mesh_base + "/2D_hex/fvca5/hexagonal_3.typ1" );
     paths.push_back( mesh_base + "/2D_hex/fvca5/hexagonal_4.typ1" );
     paths.push_back( mesh_base + "/2D_hex/fvca5/hexagonal_5.typ1" );
-
 
     std::vector< error_type > error_sumup;
 
@@ -405,13 +499,14 @@ void test_hexagons( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_kershaws( disk::mechanics::NonLinearParameters< T > &rp,
-                    const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_kershaws( disk::mechanics::NonLinearParameters< T > &rp,
+               const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 5;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -432,13 +527,14 @@ void test_kershaws( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_quads_fvca5( disk::mechanics::NonLinearParameters< T > &rp,
-                       const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_quads_fvca5( disk::mechanics::NonLinearParameters< T > &rp,
+                  const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 5;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -459,13 +555,14 @@ void test_quads_fvca5( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_quads_diskpp( disk::mechanics::NonLinearParameters< T > &rp,
-                        const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_quads_diskpp( disk::mechanics::NonLinearParameters< T > &rp,
+                   const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 4;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -486,13 +583,14 @@ void test_quads_diskpp( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_hexahedra_diskpp( disk::mechanics::NonLinearParameters< T > &rp,
-                            const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_hexahedra_diskpp( disk::mechanics::NonLinearParameters< T > &rp,
+                       const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 4;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -513,13 +611,14 @@ void test_hexahedra_diskpp( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_hexahedra_fvca6( disk::mechanics::NonLinearParameters< T > &rp,
-                           const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_hexahedra_fvca6( disk::mechanics::NonLinearParameters< T > &rp,
+                      const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 4;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -540,13 +639,14 @@ void test_hexahedra_fvca6( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_tetrahedra_netgen( disk::mechanics::NonLinearParameters< T > &rp,
-                             const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_tetrahedra_netgen( disk::mechanics::NonLinearParameters< T > &rp,
+                        const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 4;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -567,13 +667,14 @@ void test_tetrahedra_netgen( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_polyhedra_fvca6( disk::mechanics::NonLinearParameters< T > &rp,
-                           const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_polyhedra_fvca6( disk::mechanics::NonLinearParameters< T > &rp,
+                      const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 3;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -593,13 +694,14 @@ void test_polyhedra_fvca6( disk::mechanics::NonLinearParameters< T > &rp,
 }
 
 template < typename T >
-void test_tetrahedra_fvca6( disk::mechanics::NonLinearParameters< T > &rp,
-                            const disk::mechanics::MaterialData< T > &material_data ) {
+void
+test_tetrahedra_fvca6( disk::mechanics::NonLinearParameters< T > &rp,
+                       const disk::mechanics::MaterialData< T > &material_data ) {
     int runs = 4;
 
-    char *env_mesh_base = getenv("DISKPP_MESH_PATH");
+    char *env_mesh_base = getenv( "DISKPP_MESH_PATH" );
     std::string mesh_base = "../../../diskpp/meshes/";
-    if (env_mesh_base)
+    if ( env_mesh_base )
         mesh_base = env_mesh_base;
 
     std::vector< std::string > paths;
@@ -619,23 +721,29 @@ void test_tetrahedra_fvca6( disk::mechanics::NonLinearParameters< T > &rp,
     printResults( error_sumup );
 }
 
-int main( int argc, char **argv ) {
+int
+main( int argc, char **argv ) {
     using RealType = double;
 
     int degree = 1;
     int l = 0;
     int dim = 2;
     bool verbose = false;
+    bool explicite = false;
 
     int ch;
 
-    while ( ( ch = getopt( argc, argv, "23k:l:v" ) ) != -1 ) {
+    while ( ( ch = getopt( argc, argv, "23ek:l:v" ) ) != -1 ) {
         switch ( ch ) {
         case '2':
             dim = 2;
             break;
         case '3':
             dim = 3;
+            break;
+
+        case 'e':
+            explicite = true;
             break;
 
         case 'k':
@@ -692,11 +800,18 @@ int main( int argc, char **argv ) {
 #ifdef NSM_USE_MUMPS
     rp.setLinearSolver( disk::solvers::direct_solver::mumps );
 #endif
-    rp.setNonLinearSolver( disk::mechanics::NonLinearSolverType::QNEWTON_BDIAG_STAB );
-    rp.setMaximumNumberNLIteration( 1000 );
+    if ( explicite ) {
+        rp.setNonLinearSolver( disk::mechanics::NonLinearSolverType::EXPLICIT );
+    } else {
+        rp.setNonLinearSolver( disk::mechanics::NonLinearSolverType::QNEWTON_BDIAG_ELAS );
+        rp.setMaximumNumberNLIteration( 1000 );
+        rp.setConvergenceCriteria( 1.e-7 );
+        rp.setLineSearch( disk::mechanics::LineSearchType::ANDERSON4 );
+    }
 
-    rp.setConvergenceCriteria( 1.e-7 );
-    rp.setLineSearch( disk::mechanics::LineSearchType::ANDERSON4 );
+    rp.setCFLFactor( 0.75 );
+
+    rp.m_n_time_save = 0;
 
     argc -= optind;
     argv += optind;
@@ -766,12 +881,12 @@ int main( int argc, char **argv ) {
         // std::cout << "Time to test convergence rates: " << tc.elapsed() << std::endl;
         // std::cout << " " << std::endl;
 
-        // tc.tic();
-        // std::cout << "-Quadrangles diskpp:" << std::endl;
-        // test_quads_diskpp<RealType>(rp, material_data);
-        // tc.toc();
-        // std::cout << "Time to test convergence rates: " << tc.elapsed() << std::endl;
-        // std::cout << " " << std::endl;
+        tc.tic();
+        std::cout << "-Quadrangles diskpp:" << std::endl;
+        test_quads_diskpp< RealType >( rp, material_data );
+        tc.toc();
+        std::cout << "Time to test convergence rates: " << tc.elapsed() << std::endl;
+        std::cout << " " << std::endl;
 
         // tc.tic();
         // std::cout << "-Hexagons:" << std::endl;
