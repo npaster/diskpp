@@ -513,7 +513,6 @@ class dynamic_computation {
 
         matrix_type lhs = matrix_type::Zero( num_total_dofs, num_total_dofs );
 
-        auto rho = m_param.at( "rho" );
         const auto mass_cell = this->mass_matrix_cell( msh, cl, degree_infos );
         lhs.topLeftCorner( num_cell_dofs, num_cell_dofs ) = mass_cell;
         return lhs;

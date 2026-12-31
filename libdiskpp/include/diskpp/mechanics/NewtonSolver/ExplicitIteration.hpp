@@ -24,178 +24,257 @@
  * DOI: 10.1002/nme.6137
  */
 
-// Explicit iteration
-
 #pragma once
-
 #include "diskpp/mechanics/NewtonSolver/GenericIteration.hpp"
 
-#include <set>
+#include <cmath>
+#include <map>
+#include <stdexcept>
+#include <vector>
 
 namespace disk {
-
 namespace mechanics {
-
-/**
- * @brief Newton-Raphson iteration for nonlinear solid mechanics
- *
- *  Specialized for HHO methods
- *
- *  Options :  - small and finite deformations
- *             - plasticity, hyperelasticity (various laws)
- *
- * @tparam MeshType type of the mesh
- */
 template < typename MeshType >
 class ExplicitIteration : public GenericIteration< MeshType > {
-    typedef typename GenericIteration< MeshType >::mesh_type mesh_type;
-    typedef typename GenericIteration< MeshType >::cell_type cell_type;
-    typedef typename GenericIteration< MeshType >::scalar_type scalar_type;
+    using base = GenericIteration< MeshType >;
+    using mesh_type = typename base::mesh_type;
+    using scalar_type = typename base::scalar_type;
+    using matrix_type = typename base::matrix_type;
+    using vector_type = typename base::vector_type;
+    using param_type = typename base::param_type;
+    using bnd_type = typename base::bnd_type;
+    using behavior_type = typename base::behavior_type;
+    using elem_type = typename base::elem_type;
+    using assembler_type = typename base::assembler_type;
+    using func_type = typename base::func_type;
 
-    typedef typename GenericIteration< MeshType >::matrix_type matrix_type;
-    typedef typename GenericIteration< MeshType >::vector_type vector_type;
+    std::vector< vector_type > m_vhalf;
+    bnd_type bnd_next;
 
-    typedef typename GenericIteration< MeshType >::param_type param_type;
-    typedef typename GenericIteration< MeshType >::bnd_type bnd_type;
-    typedef typename GenericIteration< MeshType >::behavior_type behavior_type;
-
-    typedef typename GenericIteration< MeshType >::elem_type elem_type;
-    typedef typename GenericIteration< MeshType >::assembler_type assembler_type;
-    typedef typename GenericIteration< MeshType >::func_type func_type;
-
-    std::vector< vector_type > _vite_pred;
+    // Expand the face solution and recover the cell solution by decondensation.
+    std::vector< vector_type >
+    reconstruct( const mesh_type &msh,
+                 const bnd_type &bc,
+                 const MeshDegreeInfo< mesh_type > &degree_infos ) {
+        const auto [uf, idx] = this->m_assembler.expand_solution( msh, bc, this->m_system_displ );
+        std::vector< vector_type > result( msh.cells_size() );
+        for ( auto &cl : msh ) {
+            const auto cid = msh.lookup( cl );
+            const auto di = degree_infos.cellDegreeInfo( msh, cl );
+            const auto nc = vector_cell_dofs( msh, di );
+            const auto nf = vector_faces_dofs( msh, di.facesDegreeInfo() );
+            vector_type face( nf );
+            const auto fids = faces_id( msh, cl );
+            Eigen::Index off = 0;
+            for ( const auto face_id : fids ) {
+                const std::size_t fid = static_cast< std::size_t >( face_id );
+                const Eigen::Index start = idx( static_cast< Eigen::Index >( fid ) );
+                const Eigen::Index count = idx( static_cast< Eigen::Index >( fid + 1 ) ) - start;
+                face.segment( off, count ) = uf.segment( start, count );
+                off += count;
+            }
+            if ( off != nf )
+                throw std::runtime_error( "Face reconstruction size mismatch" );
+            result[cid].resize( nc + nf );
+            result[cid].head( nc ) = this->m_bL[cid] - this->m_AL[cid] * face;
+            result[cid].tail( nf ) = face;
+        }
+        return result;
+    }
 
   public:
     ExplicitIteration( const mesh_type &msh,
                        const bnd_type &bnd,
                        const param_type &rp,
-                       const MeshDegreeInfo< mesh_type > &degree_infos,
-                       const std::shared_ptr< solvers::sparse_solver< scalar_type > > lin_solv,
-                       const TimeStep< scalar_type > &current_step )
-        : GenericIteration< MeshType >( msh, bnd, rp, degree_infos, lin_solv, current_step ) {
-        if ( rp.getUnsteadyScheme() != DynamicType::LEAP_FROG ) {
-            throw std::invalid_argument( "Time scheme not supported by Explicit solver." );
-        }
-        this->m_assembler = assembler_type( msh, degree_infos, bnd );
+                       const MeshDegreeInfo< mesh_type > &degrees,
+                       const std::shared_ptr< solvers::sparse_solver< scalar_type > > solver,
+                       const TimeStep< scalar_type > &step )
+        : base( msh, bnd, rp, degrees, solver, step ), bnd_next( bnd ) {
+        if ( rp.getUnsteadyScheme() != DynamicType::LEAP_FROG )
+            throw std::invalid_argument( "ExplicitIteration requires LEAP_FROG" );
     }
 
     InitInfo
     initialize( const mesh_type &msh,
                 const bnd_type &bnd,
                 const param_type &rp,
-                const MeshDegreeInfo< mesh_type > &degree_infos,
+                const MeshDegreeInfo< mesh_type > &degrees,
                 NonLinearData< scalar_type > &data,
                 behavior_type &behavior,
-                const StabCoeffManager< scalar_type > &stab_manager,
+                const StabCoeffManager< scalar_type > &stab,
                 MultiTimeField< scalar_type > &fields ) override {
-        InitInfo ii;
+
+        InitInfo info;
+
+        timecounter tc;
 
         if ( !this->m_lin_solv->is_factorized() ) {
             this->m_assembler.initialize();
 
-            timecounter tc;
             tc.tic();
-
-            const bool mixed_order = rp.m_cell_degree > rp.m_face_degree;
-            const bool small_def = ( behavior.getDeformation() == SMALL_DEF );
-
             data.m_lhs_loc = std::make_shared< std::map< int, matrix_type > >();
 
-            const auto rho = this->m_dyna.getParam( "rho" );
-
             for ( auto &cl : msh ) {
-                const auto cell_i = msh.lookup( cl );
-
-                const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
-                const auto num_cell_dofs = vector_cell_dofs( msh, cell_infos );
-
-                const auto faces_infos = cell_infos.facesDegreeInfo();
-                const auto num_faces_dofs = vector_faces_dofs( msh, faces_infos );
-
-                matrix_type lhs;
-
-                switch ( rp.getNonLinearSolver() ) {
-                case NonLinearSolverType::EXPLICIT: {
-
-                    switch ( rp.getMassStabilizationType() ) {
-                    case MassStabilizationType::AUTO:
-                    case MassStabilizationType::DG: {
-                        // matrice de mass + stab (scaling hT^-1 in stab)
-                        lhs = this->m_dyna.mass_matrix_stabilized( msh, cl, degree_infos );
-
-                        break;
-                    }
-                    case MassStabilizationType::NO: {
-                        throw std::invalid_argument(
-                            "Only stabilized mass matrix is possible with explicit scheme" );
-                        break;
-                    }
-
-                    default:
-                        throw std::invalid_argument( "Mass matrix option is unknown." );
-                        break;
-                    }
-                    break;
-                }
-                default: {
-                    throw std::invalid_argument( "Explicit option is unknown." );
-                    break;
-                }
-                }
-
-                const vector_type rhs = vector_type::Zero( num_cell_dofs + num_faces_dofs );
-
-                ( *data.m_lhs_loc )[cell_i] = lhs;
-
-                const auto scnp = make_vector_static_condensation_withMatrix(
-                    msh, cl, degree_infos, lhs, rhs, true );
-                const auto &lc = std::get< 0 >( scnp );
-
+                const auto cid = msh.lookup( cl );
+                const auto di = degrees.cellDegreeInfo( msh, cl );
+                const auto nc = vector_cell_dofs( msh, di );
+                const auto nf = vector_faces_dofs( msh, di.facesDegreeInfo() );
+                if ( rp.getMassStabilizationType() == MassStabilizationType::NO )
+                    throw std::invalid_argument( "Explicit scheme requires stabilized mass" );
+                const matrix_type mass = this->m_dyna.mass_matrix_stabilized( msh, cl, degrees );
+                ( *data.m_lhs_loc )[cid] = mass;
+                const vector_type zero = vector_type::Zero( nc + nf );
+                const auto sc = make_vector_static_condensation_withMatrix(
+                    msh, cl, degrees, mass, zero, true );
+                const auto &lc = std::get< 0 >( sc );
                 this->m_assembler.assemble( msh, cl, bnd, lc.first, lc.second );
             }
             tc.toc();
-            ii.m_time_dyna += tc.elapsed();
-
-            this->m_assembler.finalize();
+            info.m_time_dyna += tc.elapsed();
 
             tc.tic();
-            const auto status = this->m_lin_solv->factorize( this->m_assembler.LHS );
+            this->m_assembler.finalize();
             tc.toc();
-            ii.m_time_solve += tc.elapsed();
+            info.m_time_solve += tc.elapsed();
 
-            if ( status != solvers::direct_solver_status::ok ) {
-                throw std::runtime_error( "Fail to factorize the matrix." );
-            }
+            if ( this->m_lin_solv->factorize( this->m_assembler.LHS ) !=
+                 solvers::direct_solver_status::ok )
+                throw std::runtime_error( "Mass factorization failed" );
         }
 
-        // Compute current displacement and predicted velocity
-
-        const auto depl_prev = fields.getField( -1, FieldName::DEPL );
-        const auto vite_prev = fields.getField( -1, FieldName::VITE );
-        const auto acce_prev = fields.getField( -1, FieldName::ACCE );
-
+        tc.tic();
         const scalar_type dt = this->m_time_step.increment_time();
-        const scalar_type dts2 = 0.5 * dt;
+        // The previous state is t^{n-1}; this step constructs u^n.
+        bnd_next.setTime( this->m_time_step.end_time() + dt );
 
-        std::vector< vector_type > depl, depl_cells;
-        depl.resize( msh.cells_size() );
-        depl_cells.resize( msh.cells_size() );
-        _vite_pred.clear();
-        _vite_pred.resize( msh.cells_size() );
+        const auto up = fields.getPreviousField( FieldName::DEPL );
+        const auto vp = fields.getPreviousField( FieldName::VITE );
+        const auto ap = fields.getPreviousField( FieldName::ACCE );
 
-        vector_type huT, hvT_pred;
+        auto u = up;
+        std::vector< vector_type > uc( msh.cells_size() );
+        m_vhalf.resize( msh.cells_size() );
 
         for ( auto &cl : msh ) {
-            const auto c_id = msh.lookup( cl );
-            const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
-            const auto num_cell_dofs = vector_cell_dofs( msh, cell_infos );
+            const auto cid = msh.lookup( cl );
+            const auto di = degrees.cellDegreeInfo( msh, cl );
+            const auto nc = vector_cell_dofs( msh, di );
 
             switch ( rp.getUnsteadyScheme() ) {
             case DynamicType::LEAP_FROG: {
-                hvT_pred = vite_prev[c_id] + dts2 * acce_prev[c_id];
-                apply_dirichlet( msh, cl, cell_infos, bnd, hvT_pred );
-                huT = depl_prev[c_id] + dt * hvT_pred;
-                apply_dirichlet( msh, cl, cell_infos, bnd, huT );
+                m_vhalf[cid] = vp[cid] + scalar_type( 0.5 ) * dt * ap[cid];
+                u[cid] = up[cid] + dt * m_vhalf[cid];
+                apply_dirichlet( msh, cl, di, bnd, u[cid] );
+                uc[cid] = u[cid].head( nc );
+            } break;
+
+            default:
+                throw std::invalid_argument( "Time scheme not implemented." );
+                break;
+            }
+        }
+
+        fields.setCurrentField( FieldName::DEPL, u );
+        fields.setCurrentField( FieldName::DEPL_CELLS, uc );
+        tc.toc();
+        info.m_time_dyna += tc.elapsed();
+
+        return info;
+    }
+
+    AssemblyInfo
+    assemble( const mesh_type &msh,
+              const bnd_type &bnd,
+              const param_type &rp,
+              const MeshDegreeInfo< mesh_type > &degrees,
+              const std::unique_ptr< func_type > &lf,
+              NonLinearData< scalar_type > &data,
+              behavior_type &behavior,
+              StabCoeffManager< scalar_type > &stab,
+              MultiTimeField< scalar_type > &fields ) override {
+
+        AssemblyInfo ai;
+        elem_type elem;
+        this->m_assembler.initialize();
+        this->m_F_int = 0;
+        const bool small = ( behavior.getDeformation() == SMALL_DEF );
+
+        const scalar_type dt = this->m_time_step.increment_time();
+        const scalar_type dt2 = dt * dt;
+        const auto time = this->m_time_step.end_time(); // t^n
+        const auto load = this->_getLoad( lf, time );
+
+        const auto u = fields.getCurrentField( FieldName::DEPL );
+        const auto up = fields.getPreviousField( FieldName::DEPL );
+
+        timecounter tc, ttot;
+        ttot.tic();
+
+        for ( auto &cl : msh ) {
+            const auto cid = msh.lookup( cl );
+            const auto &un = u.at( cid );
+
+            tc.tic();
+            const auto grad = _gradrec( msh, cl, rp, degrees, small, data.m_gradient_precomputed );
+            tc.toc();
+            ai.m_time_gradrec += tc.elapsed();
+
+            // -----------------------------------------
+            // Rigidity + contact contribution
+            // -----------------------------------------
+
+            tc.tic();
+            elem.compute( msh,
+                          cl,
+                          bnd,
+                          rp,
+                          degrees,
+                          load,
+                          grad,
+                          un,
+                          m_vhalf.at( cid ),
+                          this->m_time_step,
+                          behavior,
+                          stab,
+                          small,
+                          false );
+
+            vector_type rhs = elem.RTF;
+            tc.toc();
+            ai.m_time_elem += tc.elapsed();
+
+            // -----------------------------------------
+            // Stabilization contribution
+            // -----------------------------------------
+
+            tc.tic();
+            if ( rp.m_stab ) {
+                rhs -= stab.getValue( msh, cl ) *
+                       _stab( msh, cl, rp, degrees, data.m_stab_precomputed ) * un;
+            }
+            tc.toc();
+            ai.m_time_stab += tc.elapsed();
+
+            // -----------------------------------------
+            // Inertial contribution
+            // -----------------------------------------
+
+            tc.tic();
+            const auto &mass = data.m_lhs_loc->at( cid );
+
+            switch ( rp.getUnsteadyScheme() ) {
+            case DynamicType::LEAP_FROG: {
+                // Displacements at t^n and t^{n-1}
+                const vector_type &u_n = un;
+                const vector_type &u_nm1 = up.at( cid );
+
+                // Leapfrog displacement predictor
+                const vector_type u_pred = scalar_type( 2 ) * u_n - u_nm1;
+
+                // Complete RHS:
+                // M^e u^{n+1} = M^e(2u^n-u^{n-1}) + dt^2 R^n
+                rhs *= dt2;
+                rhs += mass * u_pred;
             } break;
 
             default:
@@ -203,140 +282,34 @@ class ExplicitIteration : public GenericIteration< MeshType > {
                 break;
             }
 
-            _vite_pred[c_id] = hvT_pred;
-            depl[c_id] = huT;
-            depl_cells[c_id] = huT.head( num_cell_dofs );
-        }
-
-        fields.setCurrentField( FieldName::DEPL, depl );
-        fields.setCurrentField( FieldName::DEPL_CELLS, depl_cells );
-
-        return ii;
-    }
-
-    AssemblyInfo
-    assemble( const mesh_type &msh,
-              const bnd_type &bnd,
-              const param_type &rp,
-              const MeshDegreeInfo< mesh_type > &degree_infos,
-              const std::unique_ptr< func_type > &lf,
-              NonLinearData< scalar_type > &data,
-              behavior_type &behavior,
-              StabCoeffManager< scalar_type > &stab_manager,
-              MultiTimeField< scalar_type > &fields ) override {
-        elem_type elem;
-        AssemblyInfo ai;
-
-        // set RHS to zero
-        this->m_assembler.initialize();
-        this->m_F_int = 0.0;
-
-        const bool small_def = ( behavior.getDeformation() == SMALL_DEF );
-
-        // Like if it is an implicit scheme
-        auto current_time = this->m_time_step.end_time();
-        auto depl = fields.getCurrentField( FieldName::DEPL );
-
-        const auto lhs_loc = data.m_lhs_loc;
-
-        const auto rlf = this->_getLoad( lf, current_time );
-
-        timecounter tc, ttot;
-
-        ttot.tic();
-
-        for ( auto &cl : msh ) {
-            const auto cell_i = msh.lookup( cl );
-
-            const auto huT = depl.at( cell_i );
-            const auto num_tot_dofs = huT.size();
-
-            vector_type hvT = vector_type::Zero( num_tot_dofs );
-
-            if ( this->m_dyna.enable() ) {
-                switch ( rp.getUnsteadyScheme() ) {
-                case DynamicType::LEAP_FROG: {
-                    hvT = _vite_pred[cell_i];
-                } break;
-
-                default:
-                    throw std::invalid_argument( "Time scheme not implemented." );
-                    break;
-                }
-            }
-
-            // Gradient Reconstruction
-            // std::cout << "Grad" << std::endl;
-            tc.tic();
-            matrix_type GT =
-                _gradrec( msh, cl, rp, degree_infos, small_def, data.m_gradient_precomputed );
-            tc.toc();
-            ai.m_time_gradrec += tc.elapsed();
-
-            // Mechanical Computation
+            // -----------------------------------------
+            // Static condensation
+            // -----------------------------------------
 
             tc.tic();
-            // std::cout << "Elem" << std::endl;
-            elem.compute( msh,
-                          cl,
-                          bnd,
-                          rp,
-                          degree_infos,
-                          rlf,
-                          GT,
-                          huT,
-                          hvT,
-                          this->m_time_step,
-                          behavior,
-                          stab_manager,
-                          small_def,
-                          false );
+            const auto sc = make_vector_static_condensation_withMatrix(
+                msh, cl, degrees, mass, rhs, true, true );
+            const auto &lc = std::get< 0 >( sc );
+            this->m_AL[cid] = std::get< 1 >( sc );
+            this->m_bL[cid] = std::get< 2 >( sc );
 
-            vector_type rhs = elem.RTF;
-
-            tc.toc();
-            ai.m_time_elem += tc.elapsed();
-
-            tc.tic();
-            if ( rp.m_stab ) {
-                const auto beta_s = stab_manager.getValue( msh, cl );
-
-                vector_type suT = _stab( msh, cl, rp, degree_infos, data.m_stab_precomputed ) * huT;
-
-                rhs -= beta_s * suT;
-            }
-            tc.toc();
-            ai.m_time_stab += tc.elapsed();
-
-            tc.tic();
-
-            // matrix is always symetric since only the mass matrix
-            const bool matrix_is_syme = true;
-
-            const auto scnp = make_vector_static_condensation_withMatrix(
-                msh, cl, degree_infos, ( *lhs_loc )[cell_i], rhs, true, matrix_is_syme );
-
-            const auto &lc = std::get< 0 >( scnp );
-            this->m_AL[cell_i] = std::get< 1 >( scnp );
-            this->m_bL[cell_i] = std::get< 2 >( scnp );
-
-            tc.toc();
             ai.m_time_statcond += tc.elapsed();
 
             tc.tic();
-            this->m_assembler.assemble_rhs( msh, cl, bnd, lc.first, lc.second );
+            this->m_assembler.assemble_rhs( msh, cl, bnd_next, lc.first, lc.second );
             tc.toc();
             ai.m_time_assembler += tc.elapsed();
         }
 
-        ai.m_time_law += elem.time_law;
-        ai.m_time_contact += elem.time_contact;
-        ai.m_time_load += elem.time_load;
-        ai.m_time_rigi += elem.time_rigi;
-        ai.m_time_fint += elem.time_fint;
+        ai.m_time_law = elem.time_law;
+        ai.m_time_contact = elem.time_contact;
+        ai.m_time_load = elem.time_load;
+        ai.m_time_rigi = elem.time_rigi;
+        ai.m_time_fint = elem.time_fint;
 
+        // Neumann loads are added after local assembly. Scale only their increment.
         tc.tic();
-        this->m_assembler.impose_neumann_boundary_conditions( msh, bnd );
+        this->m_assembler.impose_neumann_boundary_conditions( msh, bnd, 1, dt2 );
         this->m_assembler.finalize();
         tc.toc();
         ai.m_time_assembler += tc.elapsed();
@@ -350,19 +323,11 @@ class ExplicitIteration : public GenericIteration< MeshType > {
     SolveInfo
     solve() override {
         timecounter tc;
-
-        // std::cout << "RHS" << this->m_assembler.RHS.transpose() << std::endl;
-        // The soluton is acce_curr and not depl_curr.
         tc.tic();
         const auto status = this->m_lin_solv->solve( this->m_assembler.RHS, this->m_system_displ );
         tc.toc();
-
-        if ( status != solvers::direct_solver_status::ok ) {
-            throw std::runtime_error( "Error during linear system resolution" );
-        }
-
-        // std::cout << "SOL" << this->m_system_displ.transpose() << std::endl;
-
+        if ( status != solvers::direct_solver_status::ok )
+            throw std::runtime_error( "Mass solve failed" );
         return SolveInfo(
             this->m_assembler.LHS.rows(), this->m_assembler.LHS.nonZeros(), tc.elapsed() );
     }
@@ -371,90 +336,59 @@ class ExplicitIteration : public GenericIteration< MeshType > {
     postprocess( const mesh_type &msh,
                  const bnd_type &bnd,
                  const param_type &rp,
-                 const MeshDegreeInfo< mesh_type > &degree_infos,
+                 const MeshDegreeInfo< mesh_type > &degrees,
                  const std::unique_ptr< func_type > &lf,
                  NonLinearData< scalar_type > &data,
                  behavior_type &behavior,
-                 StabCoeffManager< scalar_type > &stab_manager,
+                 StabCoeffManager< scalar_type > &stab,
                  MultiTimeField< scalar_type > &fields ) override {
         timecounter tc;
         tc.tic();
 
-        // Get acceleration
-        const auto [aFh, idx] = this->m_assembler.expand_solution( msh, bnd, this->m_system_displ );
+        const auto unext = reconstruct( msh, bnd_next, degrees );
+        const auto un = fields.getCurrentField( FieldName::DEPL );
+        const auto up = fields.getPreviousField( FieldName::DEPL );
 
         const scalar_type dt = this->m_time_step.increment_time();
-        const scalar_type dts2 = 0.5 * dt;
+        const scalar_type dt2 = dt * dt;
+        const scalar_type un_dt2 = 1.0 / dt2;
+        const scalar_type un_dts2 = 1.0 / ( scalar_type( 2 ) * dt );
 
-        std::vector< vector_type > acce, acce_cells, vite, vite_cells;
-        acce.resize( msh.cells_size() );
-        acce_cells.resize( msh.cells_size() );
-        vite.resize( msh.cells_size() );
-        vite_cells.resize( msh.cells_size() );
-
-        vector_type hvT, haT;
+        std::vector< vector_type > v( msh.cells_size() ), a( msh.cells_size() );
+        std::vector< vector_type > vc( msh.cells_size() ), ac( msh.cells_size() );
 
         for ( auto &cl : msh ) {
-            const auto c_id = msh.lookup( cl );
-            const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
-            const auto faces_infos = cell_infos.facesDegreeInfo();
-            const auto num_cell_dofs = vector_cell_dofs( msh, cell_infos );
-            const auto num_faces_dofs = vector_faces_dofs( msh, faces_infos );
-
-            vector_type adT = vector_type( num_faces_dofs );
-
-            const auto fcs_id = faces_id( msh, cl );
-            size_t face_offset = 0;
-            for ( size_t face_i = 0; face_i < fcs_id.size(); face_i++ ) {
-                const size_t face_id = fcs_id[face_i];
-                const auto num_face_dofs = idx( face_id + 1 ) - idx( face_id );
-
-                adT.segment( face_offset, num_face_dofs ) =
-                    aFh.segment( idx( face_id ), num_face_dofs );
-                face_offset += num_face_dofs;
-            }
-
-            // static decondensation
-            const vector_type aT = this->m_bL[c_id] - this->m_AL[c_id] * adT;
-
-            vector_type haT = vector_type::Zero( num_cell_dofs + num_faces_dofs );
-            haT.head( num_cell_dofs ) = aT;
-            haT.tail( num_faces_dofs ) = adT;
+            const auto cid = msh.lookup( cl );
+            const auto nc = vector_cell_dofs( msh, degrees.cellDegreeInfo( msh, cl ) );
 
             switch ( rp.getUnsteadyScheme() ) {
             case DynamicType::LEAP_FROG: {
-                hvT = _vite_pred[c_id] + dts2 * haT;
+                a[cid] = ( unext[cid] - scalar_type( 2 ) * un[cid] + up[cid] ) * un_dt2;
+                v[cid] = ( unext[cid] - up[cid] ) * un_dts2;
+                ac[cid] = a[cid].head( nc );
+                vc[cid] = v[cid].head( nc );
             } break;
+
             default:
                 throw std::invalid_argument( "Time scheme not implemented." );
                 break;
             }
-
-            acce[c_id] = haT;
-            acce_cells[c_id] = aT;
-            vite[c_id] = hvT;
-            vite_cells[c_id] = hvT.head( num_cell_dofs );
         }
 
-        fields.setCurrentField( FieldName::VITE, vite );
-        fields.setCurrentField( FieldName::VITE_CELLS, vite_cells );
-        fields.setCurrentField( FieldName::ACCE, acce );
-        fields.setCurrentField( FieldName::ACCE_CELLS, acce_cells );
+        fields.setCurrentField( FieldName::VITE, v );
+        fields.setCurrentField( FieldName::VITE_CELLS, vc );
+        fields.setCurrentField( FieldName::ACCE, a );
+        fields.setCurrentField( FieldName::ACCE_CELLS, ac );
 
         tc.toc();
         return tc.elapsed();
     }
 
     bool
-    convergence( const param_type &rp,
+    convergence( const param_type &,
                  const size_t iter,
-                 const MultiTimeField< scalar_type > &fields ) {
-
-        if ( iter <= 0 ) {
-            return false;
-        }
-
-        return true;
+                 const MultiTimeField< scalar_type > & ) override {
+        return iter > 0;
     }
 };
 } // namespace mechanics

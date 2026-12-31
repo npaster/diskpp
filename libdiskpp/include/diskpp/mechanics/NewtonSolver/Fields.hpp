@@ -346,6 +346,11 @@ class MultiTimeField {
         return m_fields.at( 0 ).getField( name );
     }
 
+    auto
+    getPreviousField( FieldName name ) const {
+        return m_fields.at( 1 ).getField( name );
+    }
+
     void
     setField( const int &relative_index, FieldName name, const std::vector< vector_type > &field ) {
         // std::cout << "Set " << getFieldName(name) << " (" << relative_index

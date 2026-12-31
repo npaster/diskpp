@@ -5035,8 +5035,10 @@ class vector_mechanics_hho_assembler
     }
 
     void
-    impose_neumann_boundary_conditions(const mesh_type& msh, const boundary_type& bnd, size_t di = 1)
-    {
+    impose_neumann_boundary_conditions( const mesh_type &msh,
+                                        const boundary_type &bnd,
+                                        size_t di = 1,
+                                        scalar_type coeff = 1.0 ) {
         if (bnd.nb_faces_neumann() > 0)
         {
             for (auto itor = msh.boundary_faces_begin(); itor != msh.boundary_faces_end(); itor++)
@@ -5052,7 +5054,8 @@ class vector_mechanics_hho_assembler
                 if (bnd.is_neumann_face(face_id))
                 {
                     const auto        fb      = make_vector_monomial_basis(msh, bfc, face_degree);
-                    const vector_type neumann = make_rhs(msh, bfc, fb, bnd.neumann_boundary_func(face_id), di);
+                    const vector_type neumann =
+                        coeff * make_rhs( msh, bfc, fb, bnd.neumann_boundary_func( face_id ), di );
 
                     assert(neumann.size() == n_face_dofs);
 

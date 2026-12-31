@@ -271,12 +271,6 @@ class NonLinearSolver {
             // apply bnd
             apply_dirichlet( m_msh, cl, di, m_bnd, uTF );
 
-            if ( m_rp.getNonLinearSolver() == NonLinearSolverType::EXPLICIT ) {
-                // check before that only homogenuous Dirichlet is applied
-                apply_dirichlet( m_msh, cl, di, m_bnd, vite.at( c_id ) );
-                apply_dirichlet( m_msh, cl, di, m_bnd, acce.at( c_id ) );
-            }
-
             matrix_type gr;
             if ( m_rp.m_precomputation ) {
                 gr = m_data.m_gradient_precomputed.at( c_id );
@@ -379,32 +373,6 @@ class NonLinearSolver {
             m_output.add_point_cloud( "Gauss points", std::move( gauss_points ) );
 
         m_output.write_mesh();
-    }
-
-    void
-    check_bnd() const {
-        if ( m_rp.isUnsteady() ) {
-            if ( m_rp.getNonLinearSolver() == NonLinearSolverType::EXPLICIT ) {
-                // For acceleration scheme, only homogenuous dirichlet BC are possible
-
-                for ( auto itor = m_msh.boundary_faces_begin(); itor != m_msh.boundary_faces_end();
-                      itor++ ) {
-                    const auto bfc = *itor;
-                    const auto bf_id = m_msh.lookup( bfc );
-
-                    if ( m_bnd.is_dirichlet_face( bf_id ) ) {
-                        const auto face_degree = m_degree_infos.degree( m_msh, bfc );
-                        const auto proj_bcf = project_function(
-                            m_msh, bfc, face_degree, m_bnd.dirichlet_boundary_func( bf_id ) );
-
-                        if ( proj_bcf.norm() >= 1e-12 ) {
-                            throw std::runtime_error(
-                                "Only homogenuous dirichlet BC is supported" );
-                        }
-                    }
-                }
-            }
-        }
     }
 
   public:
@@ -660,7 +628,6 @@ class NonLinearSolver {
         }
 
         m_bnd.setTime( list_time_step.getCurrentTimeStep().start_time() );
-        this->check_bnd();
 
         // save parameters
         m_rp.writeParameters( m_output.output_directory() / "parameters.dat" );

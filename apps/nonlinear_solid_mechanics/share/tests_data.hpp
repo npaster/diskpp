@@ -1443,6 +1443,9 @@ addNonLinearOptions( const Mesh< T, 3, Storage > &msh,
 #endif
         nl.initial_field( disk::mechanics::FieldName::VITE,
                           []( const disk::point< T, 3 > &p ) -> auto {
+                              if ( p.z() < 1e-6 ) {
+                                  return result_type { 0.0, 0.0, 0.0 };
+                              }
                               return result_type { 0.0, 0.0, -227.0 };
                           } );
         nl.addPointPlot( { -0.00001, 3.19999, 0. }, "pointA.csv" );
