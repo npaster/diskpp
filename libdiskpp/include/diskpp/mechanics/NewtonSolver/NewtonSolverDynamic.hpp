@@ -168,9 +168,9 @@ class dynamic_computation {
                 acce_cells.resize( msh.cells_size() );
 
                 const auto depl_curr = fields.getCurrentField( FieldName::DEPL );
-                const auto depl_prev = fields.getField( -1, FieldName::DEPL );
-                const auto velo_prev = fields.getField( -1, FieldName::VITE );
-                const auto acce_prev = fields.getField( -1, FieldName::ACCE );
+                const auto depl_prev = fields.getPreviousField( FieldName::DEPL );
+                const auto velo_prev = fields.getPreviousField( FieldName::VITE );
+                const auto acce_prev = fields.getPreviousField( FieldName::ACCE );
 
                 const auto beta = m_param.at( "beta" );
                 const scalar_type dt = time_step.increment_time();
@@ -199,9 +199,9 @@ class dynamic_computation {
                 acce.resize( msh.cells_size() );
                 acce_cells.resize( msh.cells_size() );
 
-                const auto depl_prev = fields.getField( -1, FieldName::DEPL );
-                const auto velo_prev = fields.getField( -1, FieldName::VITE );
-                const auto acce_prev = fields.getField( -1, FieldName::ACCE );
+                const auto depl_prev = fields.getPreviousField( FieldName::DEPL );
+                const auto velo_prev = fields.getPreviousField( FieldName::VITE );
+                const auto acce_prev = fields.getPreviousField( FieldName::ACCE );
 
                 const scalar_type dt = time_step.increment_time();
                 const auto theta = m_param.at( "theta" );
@@ -228,15 +228,15 @@ class dynamic_computation {
             }
             case DynamicType::LEAP_FROG: {
 
-                std::vector< vector_type > vite, acce, depl;
+                std::vector< vector_type > vite, depl;
                 vite.resize( msh.cells_size() );
-                acce.resize( msh.cells_size() );
                 depl.resize( msh.cells_size() );
 
                 const auto tf2 = fields.getTimeField( -2 );
 
-                const auto depl_prev = fields.getField( -1, FieldName::DEPL_CELLS );
-                const auto vite_prev = fields.getField( -1, FieldName::VITE_CELLS );
+                const auto depl_prev = fields.getPreviousField( FieldName::DEPL_CELLS );
+                const auto vite_prev = fields.getPreviousField( FieldName::VITE_CELLS );
+                const auto acce_prev = fields.getPreviousField( FieldName::ACCE_CELLS );
 
                 auto depl_curr = fields.getCurrentField( FieldName::DEPL );
 
@@ -247,58 +247,35 @@ class dynamic_computation {
                 const scalar_type un_dt2 = 1.0 / ( dt * dt );
 
                 if ( tf2.empty() ) {
-                    const auto acce_prev = fields.getField( -1, FieldName::ACCE_CELLS );
 
                     for ( auto &cl : msh ) {
                         const auto c_id = msh.lookup( cl );
                         const auto uT = depl_prev.at( c_id ) + dt * vite_prev.at( c_id ) +
                                         dt2s2 * acce_prev.at( c_id );
                         const auto vT = vite_prev.at( c_id ) + dt * acce_prev.at( c_id );
-                        const auto aT = acce_prev.at( c_id );
 
-                        depl_curr[c_id].head( uT.size() ) = uT;
-
-                        acce[c_id] = aT;
                         vite[c_id] = vT;
                         depl[c_id] = uT;
+                        depl_curr[c_id].head( uT.size() ) = uT;
                     }
                 } else {
-                    const auto resi_prev = fields.getField( -1, FieldName::RESI_CELLS );
-                    const auto depl_pprev = tf2.getField( FieldName::DEPL_CELLS );
 
                     for ( auto &cl : msh ) {
                         const auto c_id = msh.lookup( cl );
 
-                        matrix_type mass_mat_cell;
+                        const vector_type v_half =
+                            vite_prev.at( c_id ) + scalar_type( 0.5 ) * dt * acce_prev.at( c_id );
 
-                        switch ( m_mass_stab_type ) {
-                        case MassStabilizationType::AUTO:
-                        case MassStabilizationType::NO:
-                            mass_mat_cell = this->mass_matrix_cell( msh, cl, degree_infos );
-                            break;
-                        default:
-                            throw std::invalid_argument( "Mass matrix option is unknown." );
-                            break;
-                        }
+                        const vector_type uT = depl_prev.at( c_id ) + dt * v_half;
 
-                        const vector_type depl_pred =
-                            2.0 * depl_prev.at( c_id ) - depl_pprev.at( c_id );
-
-                        const vector_type uT =
-                            dt2 * ( mass_mat_cell.ldlt().solve( resi_prev.at( c_id ) ) ) +
-                            depl_pred;
-                        const auto vT = un_dt * ( uT - depl_prev.at( c_id ) );
-                        const auto aT = un_dt * ( vT - vite_prev.at( c_id ) );
-
-                        acce[c_id] = aT;
-                        vite[c_id] = vT;
+                        // we save v^n-1/2 for friction but it would be update to v^n later
+                        vite[c_id] = v_half;
                         depl[c_id] = uT;
                         depl_curr[c_id].head( uT.size() ) = uT;
                     }
                 }
 
                 fields.setCurrentField( FieldName::VITE_CELLS, vite );
-                fields.setCurrentField( FieldName::ACCE_CELLS, acce );
                 fields.setCurrentField( FieldName::DEPL_CELLS, depl );
                 fields.setCurrentField( FieldName::DEPL, depl_curr );
                 break;
@@ -325,8 +302,8 @@ class dynamic_computation {
                 vite_cells.resize( msh.cells_size() );
                 acce_cells.resize( msh.cells_size() );
 
-                const auto vite_prev = fields.getField( -1, FieldName::VITE );
-                const auto acce_prev = fields.getField( -1, FieldName::ACCE );
+                const auto vite_prev = fields.getPreviousField( FieldName::VITE );
+                const auto acce_prev = fields.getPreviousField( FieldName::ACCE );
 
                 const auto depl_cells = fields.getCurrentField( FieldName::DEPL_CELLS );
                 const auto depl = fields.getCurrentField( FieldName::DEPL );
@@ -364,8 +341,8 @@ class dynamic_computation {
                 vite_cells.resize( msh.cells_size() );
                 acce_cells.resize( msh.cells_size() );
 
-                const auto vite_prev = fields.getField( -1, FieldName::VITE );
-                const auto acce_prev = fields.getField( -1, FieldName::ACCE );
+                const auto vite_prev = fields.getPreviousField( FieldName::VITE );
+                const auto acce_prev = fields.getPreviousField( FieldName::ACCE );
 
                 const auto depl_cells = fields.getCurrentField( FieldName::DEPL_CELLS );
                 const auto depl = fields.getCurrentField( FieldName::DEPL );

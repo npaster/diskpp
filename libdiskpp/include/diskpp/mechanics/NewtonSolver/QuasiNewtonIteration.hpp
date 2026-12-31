@@ -519,47 +519,122 @@ class QuasiNewtonIteration : public GenericIteration< MeshType > {
         return tc.elapsed();
     }
 
-    scalar_type post_convergence( const mesh_type &msh, const bnd_type &bnd, const param_type &rp,
-                                  const MeshDegreeInfo< mesh_type > &degree_infos,
-                                  const NonLinearData< scalar_type > &data,
-                                  const StabCoeffManager< scalar_type > &stab_manager,
-                                  MultiTimeField< scalar_type > &fields ) override {
+    scalar_type
+    post_convergence( const mesh_type &msh,
+                      const bnd_type &bnd,
+                      const param_type &rp,
+                      const MeshDegreeInfo< mesh_type > &degree_infos,
+                      const NonLinearData< scalar_type > &data,
+                      const StabCoeffManager< scalar_type > &stab_manager,
+                      MultiTimeField< scalar_type > &fields ) override {
         timecounter tc;
         tc.tic();
 
-        if ( rp.m_stab ) {
-            const auto depl = fields.getCurrentField( FieldName::DEPL );
-            auto resi_cells = fields.getCurrentField( FieldName::RESI_CELLS );
+        if ( rp.getUnsteadyScheme() != DynamicType::LEAP_FROG ) {
+            throw std::invalid_argument( "Sheme not supported by QuasiNewton" );
+        }
 
-            // Update cell
+        const scalar_type dt = this->m_time_step.increment_time();
 
-            for ( auto &cl : msh ) {
-                const auto cell_i = msh.lookup( cl );
+        const auto depl = fields.getCurrentField( FieldName::DEPL );
+        const auto depl_cells = fields.getCurrentField( FieldName::DEPL_CELLS );
+        const auto vite_prev = fields.getPreviousField( FieldName::VITE_CELLS );
+        const auto acce_prev = fields.getPreviousField( FieldName::ACCE_CELLS );
 
-                const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
-                const auto num_cell_dofs = vector_cell_dofs( msh, cell_infos );
+        const auto depl_prev = fields.getPreviousField( FieldName::DEPL );
+        const auto vite_h_prev = fields.getPreviousField( FieldName::VITE );
+        const auto acce_h_prev = fields.getPreviousField( FieldName::ACCE );
+
+        // Mechanical residual before stabilization
+        auto resi_cells = fields.getCurrentField( FieldName::RESI_CELLS );
+
+        std::vector< vector_type > vite( msh.cells_size() );
+        std::vector< vector_type > acce( msh.cells_size() );
+        std::vector< vector_type > vite_h( msh.cells_size() );
+        std::vector< vector_type > acce_h( msh.cells_size() );
+
+        for ( auto &cl : msh ) {
+
+            const auto cell_i = msh.lookup( cl );
+
+            const auto cell_infos = degree_infos.cellDegreeInfo( msh, cl );
+            const auto num_cell_dofs = vector_cell_dofs( msh, cell_infos );
+            const auto num_total_dofs = depl[cell_i].size();
+            const auto num_faces_dofs = num_total_dofs - num_cell_dofs;
+
+            // -----------------------------------------
+            // Complete cell residual
+            // -----------------------------------------
+
+            if ( rp.m_stab ) {
 
                 const auto beta_s = stab_manager.getValue( msh, cl );
+
                 const matrix_type stab =
                     beta_s * _stab( msh, cl, rp, degree_infos, data.m_stab_precomputed );
 
-                const auto num_tot_dofs = stab.cols();
-
-                resi_cells[cell_i] -=
-                    stab.topLeftCorner( num_cell_dofs, num_tot_dofs ) * depl[cell_i];
+                resi_cells[cell_i] -= stab.topRows( num_cell_dofs ) * depl[cell_i];
             }
-            fields.setCurrentField( FieldName::RESI_CELLS, resi_cells );
 
-            // std::cout << "DEPL: " << norm( depl ) << std::endl;
-            // std::cout << "DEPL_CELLS: " << norm( fields.getCurrentField( FieldName::DEPL_CELLS )
-            // )
-            //           << std::endl;
-            // std::cout << "DEPL_FACES: " << norm( fields.getCurrentField( FieldName::DEPL_FACES )
-            // )
-            //           << std::endl;
-            // std::cout << "RESI_CELLS: " << norm( resi_cells ) << std::endl;
+            // -----------------------------------------
+            // Acceleration at t^n
+            // -----------------------------------------
+
+            const matrix_type mass = this->m_dyna.mass_matrix_cell( msh, cl, degree_infos );
+
+            const vector_type aT = mass.ldlt().solve( resi_cells[cell_i] );
+
+            // -----------------------------------------
+            // Velocity at t^n
+            // -----------------------------------------
+
+            const vector_type vT =
+                vite_prev[cell_i] + scalar_type( 0.5 ) * dt * ( acce_prev[cell_i] + aT );
+
+            acce[cell_i] = aT;
+            vite[cell_i] = vT;
+
+            // Complete hybrid velocity and acceleration
+            vector_type v_h = vector_type::Zero( num_total_dofs );
+            vector_type a_h = vector_type::Zero( num_total_dofs );
+
+            // Cell contributions
+            v_h.head( num_cell_dofs ) = vT;
+            a_h.head( num_cell_dofs ) = aT;
+
+            // Face displacements
+            const vector_type uF_curr = depl[cell_i].tail( num_faces_dofs );
+            const vector_type uF_prev = depl_prev[cell_i].tail( num_faces_dofs );
+
+            // Previous face velocity and acceleration
+            const vector_type vF_prev = vite_h_prev[cell_i].tail( num_faces_dofs );
+            const vector_type aF_prev = acce_h_prev[cell_i].tail( num_faces_dofs );
+
+            // Second-order kinematic reconstruction
+            const vector_type aF =
+                scalar_type( 4 ) / ( dt * dt ) * ( uF_curr - uF_prev - dt * vF_prev ) - aF_prev;
+            const vector_type vF = vF_prev + scalar_type( 0.5 ) * dt * ( aF_prev + aF );
+
+            // Face contributions
+            v_h.tail( num_faces_dofs ) = vF;
+            a_h.tail( num_faces_dofs ) = aF;
+
+            vite_h[cell_i] = v_h;
+            acce_h[cell_i] = a_h;
         }
+
+        // -----------------------------------------
+        // Update current fields at t^n
+        // -----------------------------------------
+
+        fields.setCurrentField( FieldName::RESI_CELLS, resi_cells );
+        fields.setCurrentField( FieldName::ACCE_CELLS, acce );
+        fields.setCurrentField( FieldName::VITE_CELLS, vite );
+        fields.setCurrentField( FieldName::VITE, vite_h );
+        fields.setCurrentField( FieldName::ACCE, acce_h );
+
         tc.toc();
+
         return tc.elapsed();
     }
 };

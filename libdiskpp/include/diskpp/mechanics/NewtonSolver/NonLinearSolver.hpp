@@ -956,15 +956,33 @@ class NonLinearSolver {
             const auto cb = make_vector_monomial_basis( m_msh, cl, cdi.degree() );
             const matrix_type mass = make_mass_matrix( m_msh, cl, cb );
 
-            const vector_type diff_dof = ( true_dof - comp_dof );
-            const vector_type mass_diff = mass * diff_dof;
-            const auto size = diff_dof.size();
+            // Convert BEFORE subtraction
+            const auto true_ld = true_dof.template cast< quad_type >().eval();
+            const auto comp_ld = comp_dof.template cast< quad_type >().eval();
+            const auto mass_ld = mass.template cast< quad_type >().eval();
 
-            for ( int i = 0; i < size; i++ ) {
-                const quad_type x = static_cast< quad_type >( diff_dof( i ) );
-                const quad_type y = static_cast< quad_type >( mass_diff( i ) );
-                err_dof = std::fma( x, y, err_dof );
+            // Difference computed in extended precision
+            const auto diff_ld = ( true_ld - comp_ld ).eval();
+
+            // Matrix-vector product in extended precision
+            const auto mass_diff_ld = ( mass_ld * diff_ld ).eval();
+
+            // Compensated summation of the quadratic form
+            quad_type err_cell = 0.0L;
+            quad_type correction = 0.0L;
+
+            for ( Eigen::Index i = 0; i < diff_ld.size(); ++i ) {
+
+                const quad_type term = diff_ld( i ) * mass_diff_ld( i );
+
+                const quad_type y = term - correction;
+                const quad_type t = err_cell + y;
+
+                correction = ( t - err_cell ) - y;
+                err_cell = t;
             }
+
+            err_dof += err_cell;
         }
 
         return std::sqrt( err_dof );

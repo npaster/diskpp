@@ -77,7 +77,11 @@ run_linear_elasticity_solver( const Mesh< T, 2, Storage > &msh,
     const auto dt_crit = h_min / vp * ( 1.0 / std::pow( rp.getCellDegree() + 1., 2 ) );
     const T dt = 0.5 * rp.getCFLFactor() * dt_crit;
     std::cout << "dt=" << dt << std::endl;
-    rp.setTimeStep( 1.0, (int)std::round( 1.0 / dt ) );
+    if ( rp.getUnsteadyScheme() == disk::mechanics::DynamicType::LEAP_FROG ) {
+        rp.setTimeStep( 1.0, (int)std::round( 1.0 / dt ) );
+    } else {
+        rp.setTimeStep( 1.0, (int)std::round( 500 ) );
+    }
 
     auto func_space = [material_data]( const disk::point< T, 2 > &p ) -> result_type {
         const T coeff = 1.0 / ( 1 + material_data.getLambda() );
@@ -730,10 +734,11 @@ main( int argc, char **argv ) {
     int dim = 2;
     bool verbose = false;
     bool explicite = false;
+    bool newmark = false;
 
     int ch;
 
-    while ( ( ch = getopt( argc, argv, "23ek:l:v" ) ) != -1 ) {
+    while ( ( ch = getopt( argc, argv, "23ek:l:nv" ) ) != -1 ) {
         switch ( ch ) {
         case '2':
             dim = 2;
@@ -760,6 +765,10 @@ main( int argc, char **argv ) {
                 std::cout << "l can be -1, 0 or 1. Falling back to 0." << std::endl;
                 l = 0;
             }
+            break;
+
+        case 'n':
+            newmark = true;
             break;
 
         case 'v':
@@ -794,22 +803,32 @@ main( int argc, char **argv ) {
 
     dyna_para["theta"] = 1.0;
 
-    rp.setUnsteadyScheme( disk::mechanics::DynamicType::LEAP_FROG );
+    if ( newmark ) {
+        rp.setUnsteadyScheme( disk::mechanics::DynamicType::NEWMARK );
+    } else {
+        rp.setUnsteadyScheme( disk::mechanics::DynamicType::LEAP_FROG );
+    }
     rp.setUnsteadyParameters( dyna_para );
 
 #ifdef NSM_USE_MUMPS
     rp.setLinearSolver( disk::solvers::direct_solver::mumps );
 #endif
-    if ( explicite ) {
-        rp.setNonLinearSolver( disk::mechanics::NonLinearSolverType::EXPLICIT );
-    } else {
-        rp.setNonLinearSolver( disk::mechanics::NonLinearSolverType::QNEWTON_BDIAG_ELAS );
-        rp.setMaximumNumberNLIteration( 1000 );
-        rp.setConvergenceCriteria( 1.e-7 );
-        rp.setLineSearch( disk::mechanics::LineSearchType::ANDERSON4 );
-    }
 
-    rp.setCFLFactor( 0.75 );
+    if ( newmark ) {
+        rp.setNonLinearSolver( disk::mechanics::NonLinearSolverType::NEWTON );
+        rp.setConvergenceCriteria( 1.e-8 );
+        rp.setMaximumNumberNLIteration( 5 );
+    } else {
+        if ( explicite ) {
+            rp.setNonLinearSolver( disk::mechanics::NonLinearSolverType::EXPLICIT );
+        } else {
+            rp.setNonLinearSolver( disk::mechanics::NonLinearSolverType::QNEWTON_BDIAG_ELAS );
+            rp.setMaximumNumberNLIteration( 1000 );
+            rp.setConvergenceCriteria( 1.e-8 );
+            rp.setLineSearch( disk::mechanics::LineSearchType::ANDERSON4 );
+        }
+        rp.setCFLFactor( 0.75 );
+    }
 
     rp.m_n_time_save = 0;
 
@@ -860,12 +879,12 @@ main( int argc, char **argv ) {
         // std::cout << " " << std::endl;
     } else if ( dim == 2 ) {
 
-        tc.tic();
-        std::cout << "-Triangles fvca5:" << std::endl;
-        test_triangles_fvca5< RealType >( rp, material_data );
-        tc.toc();
-        std::cout << "Time to test convergence rates: " << tc.elapsed() << std::endl;
-        std::cout << " " << std::endl;
+        // tc.tic();
+        // std::cout << "-Triangles fvca5:" << std::endl;
+        // test_triangles_fvca5< RealType >( rp, material_data );
+        // tc.toc();
+        // std::cout << "Time to test convergence rates: " << tc.elapsed() << std::endl;
+        // std::cout << " " << std::endl;
 
         // tc.tic();
         // std::cout << "-Triangles netgen:" << std::endl;
